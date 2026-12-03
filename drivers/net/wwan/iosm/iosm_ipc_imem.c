@@ -1337,8 +1337,31 @@ static int ipc_imem_config(struct iosm_imem *ipc_imem)
  * times out if nothing is loaded.
  */
 static bool auto_flash;
-module_param(auto_flash, bool, 0644);
-MODULE_PARM_DESC(auto_flash, "Load baseband PSI and EBL at probe (bring-up)");
+static struct iosm_imem *auto_flash_imem;
+
+static int ipc_imem_auto_flash_set(const char *val,
+				   const struct kernel_param *kp)
+{
+	bool enable;
+	int ret;
+
+	ret = kstrtobool(val, &enable);
+	if (ret)
+		return ret;
+
+	auto_flash = enable;
+	if (enable && auto_flash_imem && auto_flash_imem->ipc_devlink)
+		schedule_delayed_work(&auto_flash_imem->auto_flash_work, 0);
+
+	return 0;
+}
+
+static const struct kernel_param_ops auto_flash_ops = {
+	.set = ipc_imem_auto_flash_set,
+	.get = param_get_bool,
+};
+module_param_cb(auto_flash, &auto_flash_ops, &auto_flash, 0644);
+MODULE_PARM_DESC(auto_flash, "Load baseband PSI and EBL (bring-up)");
 
 static void ipc_imem_auto_flash_work(struct work_struct *work)
 {
@@ -1413,6 +1436,7 @@ struct iosm_imem *ipc_imem_init(struct iosm_pcie *pcie, unsigned int device_id,
 	ipc_imem->dev = dev;
 
 	ipc_imem->pci_device_id = device_id;
+	auto_flash_imem = ipc_imem;
 
 	ipc_imem->cp_version = 0;
 	ipc_imem->device_sleep = IPC_HOST_SLEEP_ENTER_SLEEP;
