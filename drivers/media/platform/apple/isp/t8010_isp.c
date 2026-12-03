@@ -316,7 +316,9 @@ struct t8010_isp {
 	struct dentry *dbg;
 	int irq;
 
-	struct isp_video video[2];	/* rear (channel 0), front (channel 2) */
+	struct isp_video video[3];	/* rear (0), telephoto (1), front (2) */
+	unsigned int n_video;		/* 2, or 3 with a telephoto */
+	bool tele;			/* the board has the telephoto camera */
 	struct isp_video *streaming;
 	unsigned int users;		/* queues holding the firmware */
 	unsigned int vbufs;		/* vb2 buffers alive (maybe still mmapped) */
@@ -1497,6 +1499,36 @@ static const struct isp_mode isp_front_modes[] = {
 	/* full resolution, 7 MP */
 	{ 3088, 2320, 3, 30, 224, 64 },
 };
+
+/*
+ * One entry per camera: the firmware channel, the name and the mode table.
+ * The channels are fixed by the ISP's sensor wiring: 0 rear, 1 telephoto,
+ * 2 front. A board without a telephoto has the rear and front cameras only,
+ * and the front camera is the second video node.
+ */
+struct isp_cam_desc {
+	const char *name;
+	unsigned int ch;
+	const struct isp_mode *modes;
+	unsigned int n_modes;
+	bool af, torch;
+};
+
+static const struct isp_cam_desc isp_cams[3] = {
+	{ .name = "rear", .ch = 0, .modes = isp_rear_modes,
+	  .n_modes = ARRAY_SIZE(isp_rear_modes), .af = true, .torch = true },
+	{ .name = "tele", .ch = 1, .modes = isp_rear_modes,
+	  .n_modes = ARRAY_SIZE(isp_rear_modes), .af = true },
+	{ .name = "front", .ch = 2, .modes = isp_front_modes,
+	  .n_modes = ARRAY_SIZE(isp_front_modes) },
+};
+
+static const struct isp_cam_desc *isp_cam_desc(struct t8010_isp *isp, unsigned int i)
+{
+	if (!isp->tele)
+		return i ? &isp_cams[2] : &isp_cams[0];
+	return &isp_cams[i];
+}
 
 static const unsigned int isp_rates[] = { 240, 120, 60, 30, 15 };
 
@@ -2828,6 +2860,7 @@ static const struct v4l2_ctrl_config isp_hfr_ctrl = {
 
 static int isp_video_register(struct t8010_isp *isp, unsigned int i)
 {
+	const struct isp_cam_desc *cam = isp_cam_desc(isp, i);
 	struct isp_video *v = &isp->video[i];
 	struct video_device *vdev = &v->vdev;
 	struct vb2_queue *q = &v->queue;
@@ -2836,19 +2869,19 @@ static int isp_video_register(struct t8010_isp *isp, unsigned int i)
 	v->isp = isp;
 	v->mdev.dev = isp->dev;
 	snprintf(v->mdev.model, sizeof(v->mdev.model), "Apple T8010 ISP, %s camera",
-		 i ? "front" : "rear");
+		 cam->name);
 	snprintf(v->mdev.bus_info, sizeof(v->mdev.bus_info), "platform:%s-%s",
-		 dev_name(isp->dev), i ? "front" : "rear");
+		 dev_name(isp->dev), cam->name);
 	media_device_init(&v->mdev);
 	v->v4l2.mdev = &v->mdev;
 	snprintf(v->v4l2.name, sizeof(v->v4l2.name), "%s-%s", dev_name(isp->dev),
-		 i ? "front" : "rear");
+		 cam->name);
 	ret = v4l2_device_register(isp->dev, &v->v4l2);
 	if (ret)
 		return ret;
-	v->ch = i ? 2 : 0;
-	v->modes = i ? isp_front_modes : isp_rear_modes;
-	v->n_modes = i ? ARRAY_SIZE(isp_front_modes) : ARRAY_SIZE(isp_rear_modes);
+	v->ch = cam->ch;
+	v->modes = cam->modes;
+	v->n_modes = cam->n_modes;
 	v->mode = &v->modes[0];
 	v->fps = 30;
 	v->want_fps = 30;
@@ -2861,7 +2894,8 @@ static int isp_video_register(struct t8010_isp *isp, unsigned int i)
 	v4l2_ctrl_handler_init(&v->ctrls, 16);
 	v4l2_ctrl_new_std_menu(&v->ctrls, NULL, V4L2_CID_CAMERA_ORIENTATION,
 			       V4L2_CAMERA_ORIENTATION_EXTERNAL, 0,
-			       i ? V4L2_CAMERA_ORIENTATION_FRONT : V4L2_CAMERA_ORIENTATION_BACK);
+			       cam->ch == 2 ? V4L2_CAMERA_ORIENTATION_FRONT :
+					      V4L2_CAMERA_ORIENTATION_BACK);
 	/* both sensors read out landscape: upright after 270 degrees (front unmirrored) */
 	v4l2_ctrl_new_std(&v->ctrls, NULL, V4L2_CID_CAMERA_SENSOR_ROTATION, 270, 270, 1, 270);
 	v->exp_auto = v4l2_ctrl_new_std_menu(&v->ctrls, &isp_ctrl_ops, V4L2_CID_EXPOSURE_AUTO,
@@ -2886,13 +2920,20 @@ static int isp_video_register(struct t8010_isp *isp, unsigned int i)
 				       V4L2_CID_WHITE_BALANCE_TEMPERATURE, 2500, 6500, 50, 5000);
 	v->lock3a = v4l2_ctrl_new_std(&v->ctrls, &isp_ctrl_ops, V4L2_CID_3A_LOCK, 0,
 				      V4L2_LOCK_EXPOSURE | V4L2_LOCK_WHITE_BALANCE |
-				      (i ? 0 : V4L2_LOCK_FOCUS), 0, 0);
-	if (!i) {	/* rear: autofocus, the torch; the front camera is fixed-focus */
+				      (cam->af ? V4L2_LOCK_FOCUS : 0), 0, 0);
+	if (cam->af) {	/* rear and telephoto: autofocus; the front is fixed-focus */
 		v->focus_auto = v4l2_ctrl_new_std(&v->ctrls, &isp_ctrl_ops, V4L2_CID_FOCUS_AUTO,
 						  0, 1, 1, 1);
 		v->focus_abs = v4l2_ctrl_new_std(&v->ctrls, &isp_ctrl_ops,
 						 V4L2_CID_FOCUS_ABSOLUTE, 0, 255, 1, 128);
 		v4l2_ctrl_new_std(&v->ctrls, &isp_ctrl_ops, V4L2_CID_AUTO_FOCUS_START, 0, 0, 0, 0);
+		v->af_status = v4l2_ctrl_new_std(&v->ctrls, &isp_ctrl_ops,
+						 V4L2_CID_AUTO_FOCUS_STATUS, 0,
+						 V4L2_AUTO_FOCUS_STATUS_BUSY |
+						 V4L2_AUTO_FOCUS_STATUS_REACHED |
+						 V4L2_AUTO_FOCUS_STATUS_FAILED, 0, 0);
+	}
+	if (cam->torch) {	/* the rear camera's flash */
 		v->led_mode = v4l2_ctrl_new_std_menu(&v->ctrls, &isp_ctrl_ops,
 						     V4L2_CID_FLASH_LED_MODE,
 						     V4L2_FLASH_LED_MODE_TORCH,
@@ -2900,11 +2941,6 @@ static int isp_video_register(struct t8010_isp *isp, unsigned int i)
 						     V4L2_FLASH_LED_MODE_NONE);
 		v->torch = v4l2_ctrl_new_std(&v->ctrls, &isp_ctrl_ops,
 					     V4L2_CID_FLASH_TORCH_INTENSITY, 1, 255, 1, 128);
-		v->af_status = v4l2_ctrl_new_std(&v->ctrls, &isp_ctrl_ops,
-						 V4L2_CID_AUTO_FOCUS_STATUS, 0,
-						 V4L2_AUTO_FOCUS_STATUS_BUSY |
-						 V4L2_AUTO_FOCUS_STATUS_REACHED |
-						 V4L2_AUTO_FOCUS_STATUS_FAILED, 0, 0);
 		v4l2_ctrl_new_custom(&v->ctrls, &isp_hfr_ctrl, NULL);
 	}
 	v4l2_ctrl_new_custom(&v->ctrls, &isp_uhd_ctrl, NULL);
@@ -2943,7 +2979,17 @@ static int isp_video_register(struct t8010_isp *isp, unsigned int i)
 	if (ret)
 		return ret;
 
-	strscpy(vdev->name, i ? "Front camera" : "Rear camera", sizeof(vdev->name));
+	switch (cam->ch) {
+	case 0:
+		strscpy(vdev->name, "Rear camera", sizeof(vdev->name));
+		break;
+	case 1:
+		strscpy(vdev->name, "Telephoto camera", sizeof(vdev->name));
+		break;
+	default:
+		strscpy(vdev->name, "Front camera", sizeof(vdev->name));
+		break;
+	}
 	vdev->fops = &isp_fops;
 	vdev->ioctl_ops = &isp_ioctl_ops;
 	vdev->release = video_device_release_empty;
@@ -3106,7 +3152,7 @@ static int isp_sensor_register(struct t8010_isp *isp, unsigned int i)
 	sd->dev = isp->dev;
 	sd->flags |= V4L2_SUBDEV_FL_HAS_DEVNODE;
 	sd->ctrl_handler = &v->ctrls;
-	strscpy(sd->name, i ? "isp-front" : "isp-rear", sizeof(sd->name));
+	snprintf(sd->name, sizeof(sd->name), "isp-%s", isp_cam_desc(isp, i)->name);
 	sd->entity.function = MEDIA_ENT_F_CAM_SENSOR;
 	v->sensor_pad.flags = MEDIA_PAD_FL_SOURCE;
 	ret = media_entity_pads_init(&sd->entity, 1, &v->sensor_pad);
@@ -3519,7 +3565,10 @@ static int isp_probe(struct platform_device *pdev)
 	if (ret)
 		goto err_debugfs;
 
-	for (i = 0; i < ARRAY_SIZE(isp->video); i++) {
+	isp->tele = of_property_read_bool(dev->of_node, "apple,tele-camera");
+	isp->n_video = isp->tele ? 3 : 2;
+
+	for (i = 0; i < isp->n_video; i++) {
 		ret = isp_video_register(isp, i);
 		if (!ret)
 			ret = isp_sensor_register(isp, i);
@@ -3534,15 +3583,20 @@ static int isp_probe(struct platform_device *pdev)
 	ret = led_classdev_register(dev, &isp->torch_led);
 	if (ret)
 		goto err_cameras;
-	dev_info(dev, "%u power domains, platform %#x; %s and %s; debugfs t8010-isp/\n",
+	dev_info(dev, "%u power domains, platform %#x; %s%s%s; debugfs t8010-isp/\n",
 		 isp->pds->num_pds, isp->platform_id,
 		 video_device_node_name(&isp->video[0].vdev),
-		 video_device_node_name(&isp->video[1].vdev));
+		 isp->tele ? " " : " and ",
+		 video_device_node_name(&isp->video[isp->n_video - 1].vdev));
+	if (isp->tele)
+		dev_info(dev, "telephoto camera %s\n",
+			 video_device_node_name(&isp->video[1].vdev));
 	return 0;
 
 err_cameras:
-	for (i = 0; i < ARRAY_SIZE(isp->video); i++)
-		isp_camera_unregister(&isp->video[i]);
+	for (i = 0; i < isp->n_video; i++)
+		if (isp->video[i].isp)
+			isp_camera_unregister(&isp->video[i]);
 err_debugfs:
 	debugfs_remove_recursive(isp->dbg);
 	return ret;
@@ -3555,8 +3609,9 @@ static void isp_remove(struct platform_device *pdev)
 
 	led_classdev_unregister(&isp->torch_led);	/* turns the torch off */
 	isp_set_torch(isp, 0);
-	for (i = 0; i < ARRAY_SIZE(isp->video); i++)
-		isp_camera_unregister(&isp->video[i]);
+	for (i = 0; i < isp->n_video; i++)
+		if (isp->video[i].isp)
+			isp_camera_unregister(&isp->video[i]);
 	debugfs_remove_recursive(isp->dbg);
 	cancel_delayed_work_sync(&isp->off_work);
 	mutex_lock(&isp->lock);
