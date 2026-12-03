@@ -20,8 +20,9 @@
 
 &pcie0 {
 	iommu-map = <0x100 &pcie0_dart0 0 0x0 0x80000000 0x0 0x3c000000 1>,
-		    <0x200 &pcie0_dart2 0 0x0 0x80000000 0x0 0x3ffff000 1>;
-	pinctrl-0 = <&wifi_clkreq>;
+		    <0x200 &pcie0_dart2 0 0x0 0x80000000 0x0 0x3ffff000 1>,
+		    <0x300 &pcie0_dart3 0 0x0 0x80000000 0x0 0x3ffff000 1>;
+	pinctrl-0 = <&wifi_clkreq>, <&bb_clkreq>;
 	pinctrl-names = "default";
 
 	pci@2,0 {
@@ -47,15 +48,36 @@
 			brcm,ccode-map-trivial;
 		};
 	};
+
+	pci@3,0 {
+		device_type = "pci";
+		reg = <0x1800 0x0 0x0 0x0 0x0>;
+		bus-range = <3 3>;
+		max-link-speed = <1>;
+		apple,manual-availability-iommu = <&pcie0_dart3 0>;
+		reset-gpios = <&pinctrl_ap 15 GPIO_ACTIVE_LOW>;
+
+		#address-cells = <3>;
+		#size-cells = <2>;
+		ranges;
+	};
 };
 
 &pcie0_dart2 {
 	status = "okay";
 };
 
+&pcie0_dart3 {
+	status = "okay";
+};
+
 &pinctrl_ap {
 	wifi_clkreq: wifi-clkreq-pins {
 		pinmux = <APPLE_PINMUX(18, 1)>;
+	};
+
+	bb_clkreq: bb-clkreq-pins {
+		pinmux = <APPLE_PINMUX(19, 1)>;
 	};
 };
 
