@@ -1343,18 +1343,24 @@ MODULE_PARM_DESC(auto_flash, "Load baseband PSI and EBL at probe (bring-up)");
 static void ipc_imem_auto_flash_work(struct work_struct *work)
 {
 	struct iosm_imem *imem = container_of(work, struct iosm_imem,
-					      auto_flash_work);
+					      auto_flash_work.work);
 	const struct firmware *psi, *ebl;
 	enum ipc_mem_exec_stage stage;
 	int ret, i;
+
+	dev_info(imem->dev, "auto-flash: starting, stage %#x\n",
+		 ipc_mmio_get_exec_stage(imem->mmio));
 
 	ret = request_firmware(&psi, "intel/xmm7360/psi.img", imem->dev);
 	if (ret) {
 		dev_err(imem->dev, "auto-flash: no PSI image: %d\n", ret);
 		return;
 	}
+	dev_info(imem->dev, "auto-flash: got PSI, %zu bytes, sending\n", psi->size);
 	ret = ipc_flash_boot_psi(imem->ipc_devlink, psi);
-	dev_info(imem->dev, "auto-flash: PSI %s\n", ret ? "failed" : "sent");
+	dev_info(imem->dev, "auto-flash: PSI %s (%d), stage %#x\n",
+		 ret ? "failed" : "sent", ret,
+		 ipc_mmio_get_exec_stage(imem->mmio));
 	release_firmware(psi);
 	if (ret)
 		return;
@@ -1433,7 +1439,7 @@ struct iosm_imem *ipc_imem_init(struct iosm_pcie *pcie, unsigned int device_id,
 	ipc_imem->ipc_task->dev = ipc_imem->dev;
 
 	INIT_WORK(&ipc_imem->run_state_worker, ipc_imem_run_state_worker);
-	INIT_WORK(&ipc_imem->auto_flash_work, ipc_imem_auto_flash_work);
+	INIT_DELAYED_WORK(&ipc_imem->auto_flash_work, ipc_imem_auto_flash_work);
 
 	ipc_imem->ipc_protocol = ipc_protocol_init(ipc_imem);
 
@@ -1477,7 +1483,8 @@ struct iosm_imem *ipc_imem_init(struct iosm_pcie *pcie, unsigned int device_id,
 
 		set_bit(IOSM_DEVLINK_INIT, &ipc_imem->flag);
 		if (auto_flash)
-			schedule_work(&ipc_imem->auto_flash_work);
+			schedule_delayed_work(&ipc_imem->auto_flash_work,
+					      msecs_to_jiffies(5000));
 	}
 	return ipc_imem;
 devlink_channel_fail:
