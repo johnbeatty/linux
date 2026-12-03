@@ -2498,6 +2498,23 @@ static void apple_h9p_program_phy_port(struct apple_h9p_pcie *pcie,
 	       H9P_PHY_IP_PORT(phy_lane, H9P_PHY_IP_PORT_CLEAR2));
 }
 
+static void apple_t8010_log_reset_det(struct apple_h9p_pcie *pcie, const char *when)
+{
+	struct gpio_desc *gpio;
+	int val;
+
+	gpio = gpiod_get_optional(pcie->dev, "baseband-reset-det", GPIOD_IN);
+	if (!gpio)
+		return;
+	if (IS_ERR(gpio)) {
+		dev_info(pcie->dev, "reset_det: %pe\n", gpio);
+		return;
+	}
+	val = gpiod_get_value(gpio);
+	dev_info(pcie->dev, "port 3: reset_det %d %s\n", val, when);
+	gpiod_put(gpio);
+}
+
 static int apple_t8010_setup_port(struct apple_h9p_pcie *pcie, unsigned int port,
 				  enum apple_h9p_port_result *result)
 {
@@ -2510,6 +2527,8 @@ static int apple_t8010_setup_port(struct apple_h9p_pcie *pcie, unsigned int port
 	int ret;
 
 	*result = APPLE_H9P_PORT_READY;
+	if (port == 3)
+		apple_t8010_log_reset_det(pcie, "before port setup");
 	if (apple_h9p_link_up(pcie, port))
 		return 0;
 
@@ -2645,6 +2664,8 @@ static int apple_t8010_setup_port(struct apple_h9p_pcie *pcie, unsigned int port
 	h9p_rmw(pcie->base_port[port] + H9P_PORT_LTSSMCTL, 0,
 		H9P_PORT_LTSSM_ENABLE);
 	ret = apple_h9p_wait_link(pcie, port, &linksts);
+	if (port == 3)
+		apple_t8010_log_reset_det(pcie, "after link training");
 	if (ret) {
 		dev_warn(dev,
 			 "port %u link did not reach L0 (linksts=%#x)\n",

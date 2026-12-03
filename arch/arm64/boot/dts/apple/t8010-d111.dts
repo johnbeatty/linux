@@ -24,6 +24,8 @@
 		    <0x300 &pcie0_dart3 0 0x0 0x80000000 0x0 0x3ffff000 1>;
 	pinctrl-0 = <&wifi_clkreq>, <&bb_clkreq>;
 	pinctrl-names = "default";
+	/* The baseband's reset-detect line, for bring-up logging only */
+	baseband-reset-det-gpios = <&pinctrl_ap 38 GPIO_ACTIVE_HIGH>;
 
 	pci@2,0 {
 		device_type = "pci";
