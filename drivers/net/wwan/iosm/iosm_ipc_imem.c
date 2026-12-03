@@ -1330,6 +1330,68 @@ static int ipc_imem_config(struct iosm_imem *ipc_imem)
 	return -EIO;
 }
 
+/*
+ * Bring-up aid: load the ROM's PSI and the EBL from /lib/firmware as soon as
+ * the flash link is established, instead of waiting for a userspace devlink
+ * client. The iPhone 7 Plus baseband has no flash of its own and its ROM
+ * times out if nothing is loaded.
+ */
+static bool auto_flash;
+module_param(auto_flash, bool, 0644);
+MODULE_PARM_DESC(auto_flash, "Load baseband PSI and EBL at probe (bring-up)");
+
+static void ipc_imem_auto_flash_work(struct work_struct *work)
+{
+	struct iosm_imem *imem = container_of(work, struct iosm_imem,
+					      auto_flash_work);
+	const struct firmware *psi, *ebl;
+	enum ipc_mem_exec_stage stage;
+	int ret, i;
+
+	ret = request_firmware(&psi, "intel/xmm7360/psi.img", imem->dev);
+	if (ret) {
+		dev_err(imem->dev, "auto-flash: no PSI image: %d\n", ret);
+		return;
+	}
+	ret = ipc_flash_boot_psi(imem->ipc_devlink, psi);
+	dev_info(imem->dev, "auto-flash: PSI %s\n", ret ? "failed" : "sent");
+	release_firmware(psi);
+	if (ret)
+		return;
+
+	for (i = 0; i < 250; i++) {
+		stage = ipc_mmio_get_exec_stage(imem->mmio);
+		if (stage == IPC_MEM_EXEC_STAGE_PSI ||
+		    stage == IPC_MEM_EXEC_STAGE_EBL)
+			break;
+		msleep(20);
+	}
+	dev_info(imem->dev, "auto-flash: stage %#x after %d ms\n",
+		 ipc_mmio_get_exec_stage(imem->mmio), i * 20);
+
+	ret = request_firmware(&ebl, "intel/xmm7360/ebl.img", imem->dev);
+	if (ret) {
+		dev_err(imem->dev, "auto-flash: no EBL image: %d\n", ret);
+		return;
+	}
+	if (ipc_mmio_get_exec_stage(imem->mmio) == IPC_MEM_EXEC_STAGE_PSI)
+		ret = ipc_flash_boot_ebl(imem->ipc_devlink, ebl);
+	else
+		ret = -EINVAL;
+	if (!ret) {
+		u8 *rsp = kzalloc(IOSM_EBL_DW_PACK_SIZE, GFP_KERNEL);
+
+		if (rsp) {
+			ipc_flash_boot_set_capabilities(imem->ipc_devlink, rsp);
+			ipc_flash_read_swid(imem->ipc_devlink, rsp);
+			kfree(rsp);
+		}
+	}
+	dev_info(imem->dev, "auto-flash: EBL %s, stage %#x\n",
+		 ret ? "failed" : "sent", ipc_mmio_get_exec_stage(imem->mmio));
+	release_firmware(ebl);
+}
+
 /* Pass the dev ptr to the shared memory driver and request the entry points */
 struct iosm_imem *ipc_imem_init(struct iosm_pcie *pcie, unsigned int device_id,
 				void __iomem *mmio, struct device *dev)
@@ -1371,6 +1433,7 @@ struct iosm_imem *ipc_imem_init(struct iosm_pcie *pcie, unsigned int device_id,
 	ipc_imem->ipc_task->dev = ipc_imem->dev;
 
 	INIT_WORK(&ipc_imem->run_state_worker, ipc_imem_run_state_worker);
+	INIT_WORK(&ipc_imem->auto_flash_work, ipc_imem_auto_flash_work);
 
 	ipc_imem->ipc_protocol = ipc_protocol_init(ipc_imem);
 
@@ -1413,6 +1476,8 @@ struct iosm_imem *ipc_imem_init(struct iosm_pcie *pcie, unsigned int device_id,
 			goto devlink_channel_fail;
 
 		set_bit(IOSM_DEVLINK_INIT, &ipc_imem->flag);
+		if (auto_flash)
+			schedule_work(&ipc_imem->auto_flash_work);
 	}
 	return ipc_imem;
 devlink_channel_fail:
