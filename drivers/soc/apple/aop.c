@@ -862,6 +862,39 @@ out:
 	kfree(rw);
 }
 
+/*
+ * Bring-up aid: the baseband's UART is owned by the AOP, and its service has
+ * no driver yet. Log what the firmware announces, and, when asked, what the
+ * baseband service says, so the modem can be watched from dmesg.
+ */
+static bool trace_services;
+module_param(trace_services, bool, 0444);
+MODULE_PARM_DESC(trace_services, "Log every AOP service announcement");
+
+static bool trace_baseband;
+module_param(trace_baseband, bool, 0444);
+MODULE_PARM_DESC(trace_baseband, "Log reports from AOP services named like the baseband UART");
+
+static bool apple_aop_name_has(const char *name, const char *needle)
+{
+	size_t len = strlen(needle);
+
+	for (; *name; name++)
+		if (!strncasecmp(name, needle, len))
+			return true;
+	return false;
+}
+
+static void apple_aop_trace_report(void *cookie, u16 subtype, const void *data, size_t len)
+{
+	struct apple_aop_ep *ep = cookie;
+
+	printk_ratelimited(KERN_INFO
+			   "apple-aop trace: endpoint %#x subtype %#x len %zu: %*phN\n",
+			   ep->index, subtype, len,
+			   (int)min_t(size_t, len, 32), data);
+}
+
 static void apple_aop_announce(struct apple_aop_ep *ep, u32 channel, const void *data,
 			       size_t len)
 {
@@ -886,6 +919,17 @@ static void apple_aop_announce(struct apple_aop_ep *ep, u32 channel, const void 
 
 	dev_dbg(ep->aop->dev, "endpoint 0x%02x channel %u: service %s\n", ep->index,
 		rw->service.channel, rw->service.name);
+
+	if (trace_services)
+		dev_info(ep->aop->dev, "service %s: endpoint %#x channel %u\n",
+			 rw->service.name, ep->index, channel);
+	if (trace_baseband &&
+	    (apple_aop_name_has(rw->service.name, "uart") ||
+	     apple_aop_name_has(rw->service.name, "baseband"))) {
+		dev_info(ep->aop->dev, "tracing %s: endpoint %#x channel %u\n",
+			 rw->service.name, ep->index, channel);
+		apple_aop_listen(&rw->service, apple_aop_trace_report, ep);
+	}
 
 	/* A child's probe may call into the AOP, so register outside this work. */
 	INIT_WORK(&rw->work, apple_aop_register_service);
