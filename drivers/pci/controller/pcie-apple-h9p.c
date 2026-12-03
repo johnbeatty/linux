@@ -2498,6 +2498,36 @@ static void apple_h9p_program_phy_port(struct apple_h9p_pcie *pcie,
 	       H9P_PHY_IP_PORT(phy_lane, H9P_PHY_IP_PORT_CLEAR2));
 }
 
+static void apple_t8010_baseband_power_on(struct apple_h9p_pcie *pcie)
+{
+	struct gpio_desc *ldo, *on, *rst;
+	int i;
+
+	ldo = gpiod_get_optional(pcie->dev, "baseband-ldo", GPIOD_OUT_LOW);
+	on = gpiod_get_optional(pcie->dev, "baseband-on", GPIOD_OUT_LOW);
+	rst = gpiod_get_optional(pcie->dev, "baseband-rst", GPIOD_OUT_LOW);
+	if (IS_ERR(ldo) || IS_ERR(on) || IS_ERR(rst)) {
+		dev_info(pcie->dev, "baseband power unavailable: %pe %pe %pe\n",
+			 ldo, on, rst);
+		return;
+	}
+	if (!ldo || !on) {
+		dev_info(pcie->dev, "baseband power: no enable lines in the tree\n");
+		return;
+	}
+
+	gpiod_set_value_cansleep(ldo, 1);
+	usleep_range(1000, 2000);
+	gpiod_set_value_cansleep(on, 1);
+	usleep_range(10000, 12000);
+	if (rst)
+		gpiod_set_value_cansleep(rst, 0);
+	for (i = 0; i < 50; i++)
+		usleep_range(1000, 2000);
+
+	dev_info(pcie->dev, "baseband power: ldo and on raised, reset released\n");
+}
+
 static void apple_t8010_log_reset_det(struct apple_h9p_pcie *pcie, const char *when)
 {
 	struct gpio_desc *gpio;
@@ -2527,8 +2557,10 @@ static int apple_t8010_setup_port(struct apple_h9p_pcie *pcie, unsigned int port
 	int ret;
 
 	*result = APPLE_H9P_PORT_READY;
-	if (port == 3)
+	if (port == 3) {
+		apple_t8010_baseband_power_on(pcie);
 		apple_t8010_log_reset_det(pcie, "before port setup");
+	}
 	if (apple_h9p_link_up(pcie, port))
 		return 0;
 
