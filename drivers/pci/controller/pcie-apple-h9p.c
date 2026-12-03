@@ -2502,16 +2502,19 @@ static void apple_t8010_log_reset_det(struct apple_h9p_pcie *pcie, const char *w
 
 static void apple_t8010_baseband_power_on(struct apple_h9p_pcie *pcie)
 {
-	struct gpio_desc *exton, *ldo, *on, *rst;
+	struct gpio_desc *exton, *ldo, *on, *sdn, *rst;
 	int i;
 
 	exton = gpiod_get_optional(pcie->dev, "baseband-exton", GPIOD_OUT_LOW);
 	ldo = gpiod_get_optional(pcie->dev, "baseband-ldo", GPIOD_OUT_LOW);
 	on = gpiod_get_optional(pcie->dev, "baseband-on", GPIOD_OUT_LOW);
+	sdn = gpiod_get_optional(pcie->dev, "baseband-sw-sdn", GPIOD_OUT_LOW);
 	rst = gpiod_get_optional(pcie->dev, "baseband-rst", GPIOD_OUT_LOW);
-	if (IS_ERR(exton) || IS_ERR(ldo) || IS_ERR(on) || IS_ERR(rst)) {
-		dev_info(pcie->dev, "baseband power unavailable: %pe %pe %pe %pe\n",
-			 exton, ldo, on, rst);
+	if (IS_ERR(exton) || IS_ERR(ldo) || IS_ERR(on) || IS_ERR(sdn) ||
+	    IS_ERR(rst)) {
+		dev_info(pcie->dev,
+			 "baseband power unavailable: %pe %pe %pe %pe %pe\n",
+			 exton, ldo, on, sdn, rst);
 		return;
 	}
 	if (!ldo || !on) {
@@ -2531,6 +2534,16 @@ static void apple_t8010_baseband_power_on(struct apple_h9p_pcie *pcie)
 	gpiod_set_value_cansleep(on, 1);
 	usleep_range(10000, 12000);
 	apple_t8010_log_reset_det(pcie, "after on");
+	/*
+	 * sw_sdn is the modem's active-low software shutdown. The boot chain
+	 * leaves it asserted, which holds the whole baseband (including its
+	 * PCIe block) powered down even when the rails are enabled.
+	 */
+	if (sdn) {
+		gpiod_set_value_cansleep(sdn, 0);
+		usleep_range(2000, 3000);
+		apple_t8010_log_reset_det(pcie, "after sw_sdn release");
+	}
 	if (rst) {
 		gpiod_set_value_cansleep(rst, 1);
 		usleep_range(10000, 12000);
@@ -2540,7 +2553,8 @@ static void apple_t8010_baseband_power_on(struct apple_h9p_pcie *pcie)
 	for (i = 0; i < 50; i++)
 		usleep_range(1000, 2000);
 
-	dev_info(pcie->dev, "baseband power: exton/ldo/on raised, reset pulsed\n");
+	dev_info(pcie->dev,
+		 "baseband power: exton/ldo/on raised, sw_sdn released, reset pulsed\n");
 }
 
 static void apple_t8010_log_reset_det(struct apple_h9p_pcie *pcie, const char *when)

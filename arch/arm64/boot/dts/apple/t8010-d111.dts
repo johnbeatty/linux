@@ -33,6 +33,7 @@
 	baseband-ldo-gpios = <&pmu_gpio 14 GPIO_ACTIVE_HIGH>;
 	baseband-on-gpios = <&pmu_gpio 2 GPIO_ACTIVE_HIGH>;
 	baseband-rst-gpios = <&pinctrl_ap 25 GPIO_ACTIVE_LOW>;
+	baseband-sw-sdn-gpios = <&pinctrl_ap 170 GPIO_ACTIVE_LOW>;
 
 	pci@2,0 {
 		device_type = "pci";
