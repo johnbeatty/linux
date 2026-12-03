@@ -1336,6 +1336,61 @@ static int ipc_imem_config(struct iosm_imem *ipc_imem)
  * client. The iPhone 7 Plus baseband has no flash of its own and its ROM
  * times out if nothing is loaded.
  */
+static bool probe_personalization;
+module_param(probe_personalization, bool, 0644);
+MODULE_PARM_DESC(probe_personalization,
+		 "Load restore PSI and query the 0xEE personalization info (bring-up)");
+
+static void ipc_imem_probe_work(struct work_struct *work)
+{
+	struct iosm_imem *imem = container_of(work, struct iosm_imem,
+					      probe_work.work);
+	struct iosm_rpsi_cmd cmd;
+	const struct firmware *psi;
+	u8 rsp[128] = {0};
+	u32 n = 0;
+	int ret, i;
+
+	ret = request_firmware(&psi, "intel/xmm7360/restorepsi.img", imem->dev);
+	if (ret) {
+		dev_err(imem->dev, "probe: no restore PSI: %d\n", ret);
+		return;
+	}
+	dev_info(imem->dev, "probe: restore PSI %zu bytes, stage %#x\n",
+		 psi->size, ipc_mmio_get_exec_stage(imem->mmio));
+	ret = ipc_flash_boot_psi(imem->ipc_devlink, psi);
+	release_firmware(psi);
+	dev_info(imem->dev, "probe: restore PSI returned %d, stage %#x\n",
+		 ret, ipc_mmio_get_exec_stage(imem->mmio));
+
+	/* The restore PSI may already be running even if the ROM handshake
+	 * timed out; try the PSI IPC state machine and the 0xEE query.
+	 */
+	imem->phase = IPC_P_PSI;
+	ipc_imem_ipc_init_check(imem);
+	dev_info(imem->dev, "probe: ipc state %#x\n",
+		 ipc_mmio_get_ipc_state(imem->mmio));
+
+	cmd.param.dword = 0;
+	cmd.cmd = cpu_to_le16(0xEE);
+	cmd.crc = cpu_to_le16(0xEE);
+	ret = ipc_imem_sys_devlink_send_cmd(imem->ipc_devlink, (u8 *)&cmd,
+					    sizeof(cmd), 1000);
+	dev_info(imem->dev, "probe: 0xEE send %d\n", ret);
+	if (ret)
+		return;
+
+	for (i = 0; i < 5; i++) {
+		ret = ipc_imem_sys_devlink_read(imem->ipc_devlink, rsp,
+						sizeof(rsp), &n);
+		if (!ret && n)
+			break;
+		msleep(100);
+	}
+	dev_info(imem->dev, "probe: 0xEE read %d len %u: %*phN\n", ret, n,
+		 (int)min_t(u32, n, 76), rsp);
+}
+
 static bool auto_flash;
 static struct iosm_imem *auto_flash_imem;
 
@@ -1379,6 +1434,8 @@ static void ipc_imem_auto_flash_work(struct work_struct *work)
 		dev_err(imem->dev, "auto-flash: no PSI image: %d\n", ret);
 		return;
 	}
+	/* Open the AP memory window so the ROM may read the image. */
+	ipc_mmio_config(imem->mmio);
 	dev_info(imem->dev, "auto-flash: got PSI, %zu bytes, sending\n", psi->size);
 	ret = ipc_flash_boot_psi(imem->ipc_devlink, psi);
 	dev_info(imem->dev, "auto-flash: PSI %s (%d), stage %#x\n",
@@ -1464,6 +1521,7 @@ struct iosm_imem *ipc_imem_init(struct iosm_pcie *pcie, unsigned int device_id,
 
 	INIT_WORK(&ipc_imem->run_state_worker, ipc_imem_run_state_worker);
 	INIT_DELAYED_WORK(&ipc_imem->auto_flash_work, ipc_imem_auto_flash_work);
+	INIT_DELAYED_WORK(&ipc_imem->probe_work, ipc_imem_probe_work);
 
 	ipc_imem->ipc_protocol = ipc_protocol_init(ipc_imem);
 
@@ -1508,6 +1566,8 @@ struct iosm_imem *ipc_imem_init(struct iosm_pcie *pcie, unsigned int device_id,
 		set_bit(IOSM_DEVLINK_INIT, &ipc_imem->flag);
 		if (auto_flash)
 			schedule_delayed_work(&ipc_imem->auto_flash_work, 0);
+		if (probe_personalization)
+			schedule_delayed_work(&ipc_imem->probe_work, 0);
 	}
 	return ipc_imem;
 devlink_channel_fail:

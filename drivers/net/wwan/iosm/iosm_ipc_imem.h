@@ -366,6 +366,7 @@ struct iosm_imem {
 	int device_sleep;
 	struct work_struct run_state_worker;
 	struct delayed_work auto_flash_work;
+	struct delayed_work probe_work;
 	u8 ev_irq_pending[IPC_IRQ_VECTORS];
 	unsigned long flag;
 	u8 td_update_timer_suspended:1,
