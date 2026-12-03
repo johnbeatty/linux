@@ -1507,8 +1507,7 @@ struct iosm_imem *ipc_imem_init(struct iosm_pcie *pcie, unsigned int device_id,
 
 		set_bit(IOSM_DEVLINK_INIT, &ipc_imem->flag);
 		if (auto_flash)
-			schedule_delayed_work(&ipc_imem->auto_flash_work,
-					      msecs_to_jiffies(5000));
+			schedule_delayed_work(&ipc_imem->auto_flash_work, 0);
 	}
 	return ipc_imem;
 devlink_channel_fail:
