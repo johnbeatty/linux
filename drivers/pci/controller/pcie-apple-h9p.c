@@ -2288,9 +2288,9 @@ static bool apple_h9p_link_up(struct apple_h9p_pcie *pcie, unsigned int port)
 }
 
 static int apple_h9p_wait_link(struct apple_h9p_pcie *pcie, unsigned int port,
-			       u32 *last_linksts)
+			       u32 timeout_us, u32 *last_linksts)
 {
-	ktime_t timeout = ktime_add_us(ktime_get(), 500000);
+	ktime_t timeout = ktime_add_us(ktime_get(), timeout_us);
 
 	do {
 		u32 linksts = readl(pcie->base_port[port] + H9P_PORT_LINKSTS);
@@ -2724,7 +2724,13 @@ static int apple_t8010_setup_port(struct apple_h9p_pcie *pcie, unsigned int port
 
 	h9p_rmw(pcie->base_port[port] + H9P_PORT_LTSSMCTL, 0,
 		H9P_PORT_LTSSM_ENABLE);
-	ret = apple_h9p_wait_link(pcie, port, &linksts);
+	/*
+	 * The baseband needs about a second to bring its PCIe block up after
+	 * sw_sdn is released, longer than the 500 ms a permanently-wired
+	 * endpoint needs.
+	 */
+	ret = apple_h9p_wait_link(pcie, port,
+				  port == 3 ? 2000000 : 500000, &linksts);
 	if (port == 3)
 		apple_t8010_log_reset_det(pcie, "after link training");
 	if (ret) {
@@ -2952,7 +2958,7 @@ static int apple_t8011_setup_port(struct apple_h9p_pcie *pcie, unsigned int port
 		return ret;
 
 	h9p_rmw(base + H9P_PORT_LTSSMCTL, 0, H9P_PORT_LTSSM_ENABLE);
-	ret = apple_h9p_wait_link(pcie, port, &linksts);
+	ret = apple_h9p_wait_link(pcie, port, 500000, &linksts);
 	if (ret) {
 		dev_warn(dev, "port %u link did not reach L0 (linksts=%#x)\n",
 			 port, linksts);
@@ -3306,7 +3312,7 @@ static int apple_t8015_setup_port(struct apple_h9p_pcie *pcie, unsigned int port
 				     port);
 
 	h9p_rmw(base + H9P_PORT_LTSSMCTL, 0, H9P_PORT_LTSSM_ENABLE);
-	ret = apple_h9p_wait_link(pcie, port, &linksts);
+	ret = apple_h9p_wait_link(pcie, port, 500000, &linksts);
 	if (ret) {
 		dev_warn(dev,
 			 "port %u link did not reach L0 (linksts=%#x)\n",
