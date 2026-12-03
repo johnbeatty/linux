@@ -1360,15 +1360,19 @@ static void ipc_imem_probe_work(struct work_struct *work)
 		 psi->size, ipc_mmio_get_exec_stage(imem->mmio));
 	ret = ipc_flash_boot_psi(imem->ipc_devlink, psi);
 	release_firmware(psi);
-	dev_info(imem->dev, "probe: restore PSI returned %d, stage %#x\n",
-		 ret, ipc_mmio_get_exec_stage(imem->mmio));
+	dev_info(imem->dev,
+		 "probe: restore PSI ret %d rom_exit %#x stage %#x phase %d\n",
+		 ret, imem->rom_exit_code, ipc_mmio_get_exec_stage(imem->mmio),
+		 imem->phase);
+	if (ret) {
+		dev_err(imem->dev, "probe: the ROM still refuses the image\n");
+		return;
+	}
 
-	/* The restore PSI may already be running even if the ROM handshake
-	 * timed out; try the PSI IPC state machine and the 0xEE query.
+	/* ipc_flash_boot_psi() already brought PSI up and opened the flash
+	 * channel; the query can go straight out.
 	 */
-	imem->phase = IPC_P_PSI;
-	ipc_imem_ipc_init_check(imem);
-	dev_info(imem->dev, "probe: ipc state %#x\n",
+	dev_info(imem->dev, "probe: PSI is running, ipc state %#x\n",
 		 ipc_mmio_get_ipc_state(imem->mmio));
 
 	cmd.param.dword = 0;
@@ -1380,7 +1384,7 @@ static void ipc_imem_probe_work(struct work_struct *work)
 	if (ret)
 		return;
 
-	for (i = 0; i < 5; i++) {
+	for (i = 0; i < 3; i++) {
 		ret = ipc_imem_sys_devlink_read(imem->ipc_devlink, rsp,
 						sizeof(rsp), &n);
 		if (!ret && n)
@@ -1388,7 +1392,7 @@ static void ipc_imem_probe_work(struct work_struct *work)
 		msleep(100);
 	}
 	dev_info(imem->dev, "probe: 0xEE read %d len %u: %*phN\n", ret, n,
-		 (int)min_t(u32, n, 76), rsp);
+		 (int)min_t(u32, n, (u32)sizeof(rsp)), rsp);
 }
 
 static bool auto_flash;
