@@ -2619,11 +2619,13 @@ static int apple_t8010_setup_port(struct apple_h9p_pcie *pcie, unsigned int port
 		pcie->pwrctrl_powered = true;
 	}
 	if (port == 3) {
+		/*
+		 * T8010's port 3 carries the baseband, and bit 3 reads set on
+		 * an idle port there as well, so it cannot mean what it means
+		 * on the A11 Wi-Fi port. Log it and let link training decide.
+		 */
 		linksts = readl(pcie->base_port[port] + H9P_PORT_LINKSTS);
-		if (linksts & H9P_PORT_LINKSTS_LINK_PRESENT) {
-			ret = -ETIMEDOUT;
-			goto disable_port;
-		}
+		dev_info(dev, "port 3: linksts %#x before training\n", linksts);
 	}
 	if (port != 3)
 		apple_h9p_restore_bridge_header(config, bridge_header);
