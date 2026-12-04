@@ -626,10 +626,36 @@ out:
 	return ret;
 }
 
+int ipc_imem_sys_devlink_write_nowait(struct iosm_devlink *ipc_devlink,
+				      unsigned char *buf, int count)
+{
+	struct iosm_imem *ipc_imem = ipc_devlink->pcie->imem;
+	struct ipc_mem_channel *channel;
+	struct sk_buff *skb;
+	dma_addr_t mapping;
+
+	if (ipc_imem->phase == IPC_P_ROM)
+		return -EAGAIN;
+
+	channel = ipc_imem->ipc_devlink->devlink_sio.channel;
+
+	skb = ipc_pcie_alloc_skb(ipc_devlink->pcie, count, GFP_KERNEL, &mapping,
+				 DMA_TO_DEVICE, 0);
+	if (!skb)
+		return -ENOMEM;
+
+	skb_put_data(skb, buf, count);
+	IPC_CB(skb)->op_type = UL_USR_OP_BLOCKED;
+	skb_queue_tail(&channel->ul_list, skb);
+	ipc_imem_call_cdev_write(ipc_imem);
+
+	return 0;
+}
+EXPORT_SYMBOL_GPL(ipc_imem_sys_devlink_write_nowait);
+
 int ipc_imem_sys_devlink_send_cmd(struct iosm_devlink *ipc_devlink,
 				  unsigned char *buf, int count,
-				  unsigned int timeout_ms)
-{
+				  unsigned int timeout_ms){
 	struct iosm_imem *ipc_imem = ipc_devlink->pcie->imem;
 	struct ipc_mem_channel *channel;
 	struct sk_buff *skb;

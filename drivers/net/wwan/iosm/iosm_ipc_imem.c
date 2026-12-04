@@ -1585,6 +1585,7 @@ static void ipc_imem_probe_work(struct work_struct *work)
 			dev_info(imem->dev, "probe: ticket close %d\n", ret);
 			if (!ret)
 				msleep(300);
+			ipc_imem_probe_dump(imem, "post-close");
 		}
 
 ticket_out:
@@ -1604,7 +1605,8 @@ ticket_out:
 		}
 		dev_info(imem->dev, "probe: loading EBL (%zu bytes), stage %#x\n",
 			 ebl->size, ipc_mmio_get_exec_stage(imem->mmio));
-		ret = ipc_flash_boot_ebl(imem->ipc_devlink, ebl);
+		ret = ipc_flash_boot_ebl(imem->ipc_devlink, ebl,
+					 probe_ticket);
 		release_firmware(ebl);
 		dev_info(imem->dev, "probe: EBL ret %d stage %#x\n", ret,
 			 ipc_mmio_get_exec_stage(imem->mmio));
@@ -1681,7 +1683,7 @@ static void ipc_imem_auto_flash_work(struct work_struct *work)
 		return;
 	}
 	if (ipc_mmio_get_exec_stage(imem->mmio) == IPC_MEM_EXEC_STAGE_PSI)
-		ret = ipc_flash_boot_ebl(imem->ipc_devlink, ebl);
+		ret = ipc_flash_boot_ebl(imem->ipc_devlink, ebl, false);
 	else
 		ret = -EINVAL;
 	if (!ret) {

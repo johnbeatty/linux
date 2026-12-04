@@ -148,4 +148,7 @@ int ipc_imem_sys_devlink_send_cmd(struct iosm_devlink *ipc_devlink,
 int ipc_imem_sys_devlink_write(struct iosm_devlink *ipc_devlink,
 			       unsigned char *buf, int count);
 
+int ipc_imem_sys_devlink_write_nowait(struct iosm_devlink *ipc_devlink,
+				      unsigned char *buf, int count);
+
 #endif

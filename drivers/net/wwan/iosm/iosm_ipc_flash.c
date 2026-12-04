@@ -507,7 +507,7 @@ ipc_flash_psi_free:
  * Returns:             0 on success and failure value on error
  */
 int ipc_flash_boot_ebl(struct iosm_devlink *ipc_devlink,
-		       const struct firmware *fw)
+		       const struct firmware *fw, bool nowait)
 {
 	u32 ebl_size = fw->size - IOSM_DEVLINK_HDR_SIZE;
 	u8 read_data[64];
@@ -524,8 +524,21 @@ int ipc_flash_boot_ebl(struct iosm_devlink *ipc_devlink,
 
 	dev_info(ipc_devlink->dev, "EBL: start cmd %#x size %u\n",
 		 rpsi_cmd_code_ebl, ebl_size);
-	ret = ipc_devlink_send_cmd(ipc_devlink, rpsi_cmd_code_ebl,
-				   IOSM_RPSI_LOAD_SIZE);
+	{
+		struct iosm_rpsi_cmd cmd;
+
+		cmd.param.dword = cpu_to_le32(IOSM_RPSI_LOAD_SIZE);
+		cmd.cmd = cpu_to_le16(rpsi_cmd_code_ebl);
+		cmd.crc = cmd.param.word[0] ^ cmd.param.word[1] ^ cmd.cmd;
+		if (nowait)
+			ret = ipc_imem_sys_devlink_write_nowait(ipc_devlink,
+								(u8 *)&cmd,
+								sizeof(cmd));
+		else
+			ret = ipc_imem_sys_devlink_write(ipc_devlink,
+							 (u8 *)&cmd,
+							 sizeof(cmd));
+	}
 	if (ret) {
 		dev_err(ipc_devlink->dev, "Sending rpsi_cmd_code_ebl failed");
 		goto ipc_flash_ebl_err;
@@ -571,8 +584,13 @@ int ipc_flash_boot_ebl(struct iosm_devlink *ipc_devlink,
 		goto ipc_flash_ebl_err;
 	}
 
-	ret = ipc_imem_sys_devlink_write(ipc_devlink, (u8 *)&ebl_size,
-					 sizeof(ebl_size));
+	if (nowait)
+		ret = ipc_imem_sys_devlink_write_nowait(ipc_devlink,
+							(u8 *)&ebl_size,
+							sizeof(ebl_size));
+	else
+		ret = ipc_imem_sys_devlink_write(ipc_devlink, (u8 *)&ebl_size,
+						 sizeof(ebl_size));
 	if (ret) {
 		dev_err(ipc_devlink->dev, "EBL length write failed");
 		goto ipc_flash_ebl_err;
@@ -589,9 +607,16 @@ int ipc_flash_boot_ebl(struct iosm_devlink *ipc_devlink,
 		goto ipc_flash_ebl_err;
 	}
 
-	ret = ipc_imem_sys_devlink_write(ipc_devlink,
-					 (u8 *)fw->data + IOSM_DEVLINK_HDR_SIZE,
-					 ebl_size);
+	if (nowait)
+		ret = ipc_imem_sys_devlink_write_nowait(ipc_devlink,
+							(u8 *)fw->data +
+							IOSM_DEVLINK_HDR_SIZE,
+							ebl_size);
+	else
+		ret = ipc_imem_sys_devlink_write(ipc_devlink,
+						 (u8 *)fw->data +
+						 IOSM_DEVLINK_HDR_SIZE,
+						 ebl_size);
 	if (ret) {
 		dev_err(ipc_devlink->dev, "EBL data transfer failed");
 		goto ipc_flash_ebl_err;
@@ -608,7 +633,11 @@ int ipc_flash_boot_ebl(struct iosm_devlink *ipc_devlink,
 		for (k = 0; k < ebl_size; k++)
 			chk ^= p[k];
 		dev_info(ipc_devlink->dev, "EBL: image xor byte %#x\n", chk);
-		ret = ipc_imem_sys_devlink_write(ipc_devlink, &chk, 1);
+		if (nowait)
+			ret = ipc_imem_sys_devlink_write_nowait(ipc_devlink,
+								&chk, 1);
+		else
+			ret = ipc_imem_sys_devlink_write(ipc_devlink, &chk, 1);
 		if (ret) {
 			dev_err(ipc_devlink->dev, "EBL xor write failed");
 			goto ipc_flash_ebl_err;
