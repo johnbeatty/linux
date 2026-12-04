@@ -331,6 +331,8 @@ enum ipc_phase {
  * @debugfs_wwan_dir:		WWAN Debug FS directory entry
  * @debugfs_dir:		Debug FS directory for driver-specific entries
  */
+struct iosm_hbi;
+
 struct iosm_imem {
 	struct iosm_mmio *mmio;
 	struct iosm_protocol *ipc_protocol;
@@ -346,6 +348,7 @@ struct iosm_imem {
 	enum ipc_mem_device_ipc_state ipc_requested_state;
 	struct ipc_mem_channel channels[IPC_MEM_MAX_CHANNELS];
 	struct iosm_devlink *ipc_devlink;
+	struct iosm_hbi *hbi;
 	u32 ipc_status;
 	u32 nr_of_channels;
 	struct hrtimer startup_timer;

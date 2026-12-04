@@ -8,6 +8,7 @@
 #include "iosm_ipc_chnl_cfg.h"
 #include "iosm_ipc_devlink.h"
 #include "iosm_ipc_flash.h"
+#include "iosm_ipc_hbi.h"
 #include "iosm_ipc_imem.h"
 #include "iosm_ipc_port.h"
 #include "iosm_ipc_protocol.h"
@@ -1257,6 +1258,7 @@ void ipc_imem_cleanup(struct iosm_imem *ipc_imem)
 	ipc_imem_device_ipc_uninit(ipc_imem);
 	ipc_imem_channel_reset(ipc_imem);
 
+	iosm_hbi_deinit(ipc_imem);
 	ipc_protocol_deinit(ipc_imem->ipc_protocol);
 	ipc_task_deinit(ipc_imem->ipc_task);
 
@@ -1382,6 +1384,11 @@ bool iosm_probe_rti_boot;
 module_param_named(probe_rti_boot, iosm_probe_rti_boot, bool, 0644);
 MODULE_PARM_DESC(probe_rti_boot,
 		 "Open the boot pipes with the RTI 128-entry rings (bring-up)");
+
+bool iosm_probe_hbi;
+module_param_named(probe_hbi, iosm_probe_hbi, bool, 0644);
+MODULE_PARM_DESC(probe_hbi,
+		 "Use the Apple/HBI control page for the post-secure EBL (bring-up)");
 
 static void ipc_imem_probe_dump(struct iosm_imem *imem, const char *tag)
 {
@@ -1699,7 +1706,7 @@ ticket_out:
 			ipc_pm_trigger(&imem->ipc_protocol->pm,
 				       IPC_PM_UNIT_IRQ, true);
 		ipc_imem_probe_dump(imem, "pre-ebl");
-		msleep(iosm_probe_rti_boot ? 1000 : 200);
+		msleep(iosm_probe_rti_boot || iosm_probe_hbi ? 1000 : 200);
 		ret = request_firmware(&ebl, "intel/xmm7360/ebl.img", imem->dev);
 		if (ret) {
 			dev_err(imem->dev, "probe: no ebl.img: %d\n", ret);
@@ -1707,15 +1714,18 @@ ticket_out:
 		}
 		dev_info(imem->dev, "probe: loading EBL (%zu bytes), stage %#x\n",
 			 ebl->size, ipc_mmio_get_exec_stage(imem->mmio));
-		if (iosm_probe_rti_boot)
+		if (iosm_probe_hbi)
+			ret = iosm_hbi_boot_ebl(imem, ebl);
+		else if (iosm_probe_rti_boot)
 			ret = ipc_flash_boot_ebl_ktl(imem->ipc_devlink, ebl);
 		else
 			ret = ipc_flash_boot_ebl(imem->ipc_devlink, ebl,
 						 probe_ticket);
 		dev_info(imem->dev, "probe: EBL ret %d stage %#x\n", ret,
 			 ipc_mmio_get_exec_stage(imem->mmio));
-		ipc_imem_probe_dump(imem, "post-ebl");
-		if (!ret && iosm_probe_rti_boot) {
+		if (!iosm_probe_hbi)
+			ipc_imem_probe_dump(imem, "post-ebl");
+		if (!ret && iosm_probe_rti_boot && !iosm_probe_hbi) {
 			u8 sbuf[128];
 			u32 sn = 0;
 			int sret = ipc_imem_sys_devlink_read(imem->ipc_devlink,
@@ -1727,7 +1737,8 @@ ticket_out:
 				 "probe: EBL start packet ret %d len %u: %*phN\n",
 				 sret, sn, (int)min_t(u32, sn, 128), sbuf);
 		}
-		if (ret && probe_ticket && iosm_probe_ebl_swap) {
+		if (ret && probe_ticket && iosm_probe_ebl_swap &&
+		    !iosm_probe_hbi) {
 			struct ipc_mem_channel *ch =
 				imem->ipc_devlink->devlink_sio.channel;
 			struct ipc_pipe tmp;
