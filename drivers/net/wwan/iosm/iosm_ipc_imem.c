@@ -1341,6 +1341,26 @@ module_param(probe_personalization, bool, 0644);
 MODULE_PARM_DESC(probe_personalization,
 		 "Load restore PSI and query the 0xEE personalization info (bring-up)");
 
+static void ipc_imem_probe_dump(struct iosm_imem *imem, const char *tag)
+{
+	struct iosm_mmio *m = imem->mmio;
+	u32 lo = ioread32(m->base + m->offset.psi_address);
+	u32 hi = ioread32(m->base + m->offset.psi_address + 4);
+	u32 size = ioread32(m->base + m->offset.psi_size);
+
+	dev_info(imem->dev,
+		 "probe[%s]: stage %#x chip %#x rom_exit %#x psi %#x%08x/%#x ipc %#x db %#x %#x %#x %#x\n",
+		 tag, ioread32(m->base + m->offset.exec_stage),
+		 ioread32(m->base + m->offset.chip_info),
+		 ioread32(m->base + m->offset.rom_exit_code),
+		 hi, lo, size,
+		 ioread32(m->base + m->offset.ipc_status),
+		 ioread32(imem->pcie->ipc_regs + 0x0),
+		 ioread32(imem->pcie->ipc_regs + 0x4),
+		 ioread32(imem->pcie->ipc_regs + 0x8),
+		 ioread32(imem->pcie->ipc_regs + 0xc));
+}
+
 static void ipc_imem_probe_work(struct work_struct *work)
 {
 	static const char *const images[] = {
@@ -1354,6 +1374,8 @@ static void ipc_imem_probe_work(struct work_struct *work)
 	u8 rsp[128] = {0};
 	u32 n = 0;
 	int ret, i;
+
+	ipc_imem_probe_dump(imem, "pre");
 
 	for (i = 0; i < ARRAY_SIZE(images); i++) {
 		ret = request_firmware(&psi, images[i], imem->dev);
@@ -1371,6 +1393,7 @@ static void ipc_imem_probe_work(struct work_struct *work)
 			 "probe: %s ret %d rom_exit %#x stage %#x phase %d\n",
 			 images[i], ret, imem->rom_exit_code,
 			 ipc_mmio_get_exec_stage(imem->mmio), imem->phase);
+		ipc_imem_probe_dump(imem, images[i]);
 		if (!ret)
 			break;
 	}
