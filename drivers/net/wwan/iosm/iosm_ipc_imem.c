@@ -1362,6 +1362,17 @@ module_param(probe_ticket_wait, bool, 0644);
 MODULE_PARM_DESC(probe_ticket_wait,
 		 "Wait for bbticket_live.der after reading the PSI nonce (bring-up)");
 
+/* The iPhone PSI uses Apple's RTI personality: boot pipes 0/1 carry 128
+ * transfer descriptors at exec stage 0xfeedbeef, not the 6/3 entries of the
+ * Intel HBI flash channel.  With the small rings the CP's head/tail (modulo
+ * 128) stops matching the driver's after the secure exchange, so later TDs
+ * are queued but never consumed.
+ */
+bool iosm_probe_rti_boot;
+module_param_named(probe_rti_boot, iosm_probe_rti_boot, bool, 0644);
+MODULE_PARM_DESC(probe_rti_boot,
+		 "Open the boot pipes with the RTI 128-entry rings (bring-up)");
+
 static void ipc_imem_probe_dump(struct iosm_imem *imem, const char *tag)
 {
 	struct iosm_mmio *m = imem->mmio;

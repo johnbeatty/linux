@@ -22,6 +22,13 @@
 #define IPC_MEM_MAX_TDS_MBIM IPC_MEM_MAX_TDS_RPC
 #define IPC_MEM_MAX_TDS_LOOPBACK 11
 
+/* Apple's RTI boot personality on the iPhone uses 128-entry TD rings on the
+ * boot pipes (0/1).  Used only when probe_rti_boot is set.
+ */
+#define IPC_MEM_RTI_BOOT_TDS 128
+
+extern bool iosm_probe_rti_boot;
+
 /* Accumulation backoff usec */
 #define IRQ_ACC_BACKOFF_OFF 0
 
@@ -86,6 +93,17 @@ int ipc_chnl_cfg_get(struct ipc_chnl_cfg *chnl_cfg, int index)
 	chnl_cfg->ul_pipe = modem_cfg[index].ul_pipe;
 	chnl_cfg->dl_pipe = modem_cfg[index].dl_pipe;
 	chnl_cfg->wwan_port_type = modem_cfg[index].wwan_port_type;
+
+	/* iPhone RTI boot personality: the PSI reads 128-entry rings on the
+	 * boot pipes, so the flash channel must be opened to match.
+	 */
+	if (iosm_probe_rti_boot && chnl_cfg->id == IPC_MEM_CTRL_CHL_ID_7) {
+		chnl_cfg->ul_nr_of_entries = IPC_MEM_RTI_BOOT_TDS;
+		chnl_cfg->dl_nr_of_entries = IPC_MEM_RTI_BOOT_TDS;
+		pr_info("iosm: RTI boot rings %u/%u on pipes %u/%u\n",
+			chnl_cfg->ul_nr_of_entries, chnl_cfg->dl_nr_of_entries,
+			chnl_cfg->ul_pipe, chnl_cfg->dl_pipe);
+	}
 
 	return 0;
 }
