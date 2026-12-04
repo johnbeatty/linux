@@ -1645,23 +1645,28 @@ ticket_out:
 			 ipc_mmio_get_exec_stage(imem->mmio));
 		ipc_imem_probe_dump(imem, "post-ebl");
 		if (ret && probe_ticket) {
-			struct ipc_mem_channel *ch;
+			struct ipc_mem_channel *ch =
+				imem->ipc_devlink->devlink_sio.channel;
+			struct ipc_pipe tmp;
 
 			dev_info(imem->dev,
-				 "probe: reopening the devlink channel\n");
-			ch = ipc_imem_sys_devlink_open(imem);
-			dev_info(imem->dev, "probe: reopen %s state %d\n",
-				 ch ? "ok" : "failed", ch ? ch->state : -1);
-			ipc_imem_probe_dump(imem, "post-reopen");
-			if (ch) {
-				ret = ipc_flash_boot_ebl(imem->ipc_devlink, ebl,
-							 true);
-				dev_info(imem->dev,
-					 "probe: EBL retry %d stage %#x\n",
-					 ret,
-					 ipc_mmio_get_exec_stage(imem->mmio));
-				ipc_imem_probe_dump(imem, "post-retry");
-			}
+				 "probe: swapping boot pipes ul %d dl %d\n",
+				 ch->ul_pipe.pipe_nr, ch->dl_pipe.pipe_nr);
+			tmp = ch->ul_pipe;
+			ch->ul_pipe = ch->dl_pipe;
+			ch->dl_pipe = tmp;
+			ch->ul_pipe.old_head = 0;
+			ch->ul_pipe.old_tail = 0;
+			ch->ul_pipe.nr_of_queued_entries = 0;
+			ch->dl_pipe.old_head = 0;
+			ch->dl_pipe.old_tail = 0;
+			ch->dl_pipe.nr_of_queued_entries = 0;
+			ipc_imem_probe_dump(imem, "post-swap");
+			ret = ipc_flash_boot_ebl(imem->ipc_devlink, ebl, true);
+			dev_info(imem->dev,
+				 "probe: swapped EBL ret %d stage %#x\n",
+				 ret, ipc_mmio_get_exec_stage(imem->mmio));
+			ipc_imem_probe_dump(imem, "post-swap-ebl");
 		}
 		release_firmware(ebl);
 	}
