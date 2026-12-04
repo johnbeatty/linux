@@ -1501,6 +1501,16 @@ static void ipc_imem_probe_work(struct work_struct *work)
 		frame[0] = tlen & 0xff;
 		frame[1] = (tlen >> 8) & 0xff;
 		memcpy(frame + 2, ticket->data, tlen);
+		if (tlen >= 66) {
+			dev_info(imem->dev,
+				 "probe: ticket serial %*phN nonce %*phN\n",
+				 12, ticket->data + 24, 20, ticket->data + 46);
+			if (n >= 0x48 && rsp[0] == 0xC1 && rsp[1] == 0x0E)
+				dev_info(imem->dev,
+					 "probe: ticket vs live serial %d nonce %d\n",
+					 !memcmp(ticket->data + 24, rsp + 0x08, 12),
+					 !memcmp(ticket->data + 46, rsp + 0x14, 20));
+		}
 		release_firmware(ticket);
 
 		dev_info(imem->dev, "probe: ticket push %u bytes (frame %u)\n",
@@ -1522,6 +1532,12 @@ static void ipc_imem_probe_work(struct work_struct *work)
 		}
 		dev_info(imem->dev, "probe: ticket read %d len %u: %*phN\n",
 			 ret, tn, (int)min_t(u32, tn, 256), treq);
+		if (!ret && tn >= 8)
+			dev_info(imem->dev,
+				 "probe: ticket records magic %#x len %u count %u\n",
+				 treq[0] | (treq[1] << 8), treq[2] | (treq[3] << 8),
+				 treq[4] | (treq[5] << 8) | (treq[6] << 16) |
+				 ((u32)treq[7] << 24));
 		ipc_imem_probe_dump(imem, "post-ticket");
 
 		/* Bare u16 0x0EC1: make the PSI leave Secure mode. */
@@ -1533,6 +1549,8 @@ static void ipc_imem_probe_work(struct work_struct *work)
 							    sizeof(close),
 							    1000);
 			dev_info(imem->dev, "probe: ticket close %d\n", ret);
+			if (!ret)
+				msleep(300);
 		}
 
 ticket_out:
