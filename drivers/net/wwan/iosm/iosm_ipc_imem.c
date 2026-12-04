@@ -1356,6 +1356,11 @@ module_param(probe_ticket, bool, 0644);
 MODULE_PARM_DESC(probe_ticket,
 		 "Push bbticket.der to the secure PSI before the EBL (bring-up)");
 
+static bool probe_ticket_wait;
+module_param(probe_ticket_wait, bool, 0644);
+MODULE_PARM_DESC(probe_ticket_wait,
+		 "Wait for bbticket_live.der after reading the PSI nonce (bring-up)");
+
 static void ipc_imem_probe_dump(struct iosm_imem *imem, const char *tag)
 {
 	struct iosm_mmio *m = imem->mmio;
@@ -1478,15 +1483,44 @@ static void ipc_imem_probe_work(struct work_struct *work)
 	}
 
 	if (probe_ticket) {
-		const struct firmware *ticket;
+		const char *tname = probe_ticket_wait ?
+			"intel/xmm7360/bbticket_live.der" :
+			"intel/xmm7360/bbticket.der";
+		const struct firmware *ticket = NULL;
 		u8 *frame, *treq;
 		u32 tn = 0;
 		u16 tlen;
 
-		ret = request_firmware(&ticket, "intel/xmm7360/bbticket.der",
-				       imem->dev);
-		if (ret) {
-			dev_err(imem->dev, "probe: no bbticket.der: %d\n", ret);
+		if (probe_ticket_wait) {
+			if (n >= 0x48 && rsp[0] == 0xC1 && rsp[1] == 0x0E)
+				dev_info(imem->dev,
+					 "probe: live serial %*phN nonce %*phN\n",
+					 12, rsp + 0x08, 20, rsp + 0x14);
+			else
+				dev_warn(imem->dev,
+					 "probe: no live 0xEE identity to wait on\n");
+			dev_info(imem->dev,
+				 "probe: waiting up to %d s for %s\n", 180,
+				 tname);
+			for (i = 0; i < 720; i++) {
+				ret = request_firmware_direct(&ticket, tname,
+							      imem->dev);
+				if (!ret && ticket->size >= 66)
+					break;
+				if (!ret) {
+					release_firmware(ticket);
+					ticket = NULL;
+					ret = -EINVAL;
+				}
+				msleep(250);
+			}
+		} else {
+			ret = request_firmware(&ticket, tname, imem->dev);
+		}
+		if (ret || !ticket || ticket->size < 66) {
+			dev_err(imem->dev, "probe: no %s: %d\n", tname, ret);
+			if (ticket)
+				release_firmware(ticket);
 			return;
 		}
 		tlen = (u16)ticket->size;
