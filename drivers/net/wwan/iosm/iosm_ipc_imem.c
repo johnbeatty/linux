@@ -1362,6 +1362,11 @@ module_param(probe_ticket_wait, bool, 0644);
 MODULE_PARM_DESC(probe_ticket_wait,
 		 "Wait for bbticket_live.der after reading the PSI nonce (bring-up)");
 
+static bool probe_ebl_swap;
+module_param(probe_ebl_swap, bool, 0644);
+MODULE_PARM_DESC(probe_ebl_swap,
+		 "Try the boot pair with the uplink/downlink pipes swapped (bring-up)");
+
 /* The iPhone PSI uses Apple's RTI personality: boot pipes 0/1 carry 128
  * transfer descriptors at exec stage 0xfeedbeef, not the 6/3 entries of the
  * Intel HBI flash channel.  With the small rings the CP's head/tail (modulo
@@ -1427,6 +1432,40 @@ static void ipc_imem_probe_dump(struct iosm_imem *imem, const char *tag)
 			 tag, ch->channel_id, ch->state,
 			 ch->ul_pipe.is_open, skb_queue_len(&ch->ul_list),
 			 ch->ul_pipe.nr_of_queued_entries);
+		dev_info(imem->dev,
+			 "probe[%s]: ulp %d h%d t%d n%d | dlp %d h%d t%d n%d\n",
+			 tag, ch->ul_pipe.pipe_nr, ch->ul_pipe.old_head,
+			 ch->ul_pipe.old_tail, ch->ul_pipe.nr_of_entries,
+			 ch->dl_pipe.pipe_nr, ch->dl_pipe.old_head,
+			 ch->dl_pipe.old_tail, ch->dl_pipe.nr_of_entries);
+	}
+	if (imem->ipc_protocol && imem->ipc_protocol->p_ap_shm) {
+		struct ipc_protocol_ap_shm *shm =
+			imem->ipc_protocol->p_ap_shm;
+		int p;
+
+		dev_info(imem->dev,
+			 "probe[%s]: shm msg h%u t%u | p0 h%u t%u | p1 h%u t%u\n",
+			 tag, le32_to_cpu(shm->msg_head),
+			 le32_to_cpu(shm->msg_tail),
+			 le32_to_cpu(shm->head_array[0]),
+			 le32_to_cpu(shm->tail_array[0]),
+			 le32_to_cpu(shm->head_array[1]),
+			 le32_to_cpu(shm->tail_array[1]));
+		if (imem->ipc_devlink &&
+		    imem->ipc_devlink->devlink_sio.channel) {
+			struct ipc_mem_channel *ch =
+				imem->ipc_devlink->devlink_sio.channel;
+
+			p = ch->ul_pipe.pipe_nr;
+			dev_info(imem->dev,
+				 "probe[%s]: shm ulp%d h%u t%u | dlp%d h%u t%u\n",
+				 tag, p, le32_to_cpu(shm->head_array[p]),
+				 le32_to_cpu(shm->tail_array[p]),
+				 ch->dl_pipe.pipe_nr,
+				 le32_to_cpu(shm->head_array[ch->dl_pipe.pipe_nr]),
+				 le32_to_cpu(shm->tail_array[ch->dl_pipe.pipe_nr]));
+		}
 	}
 }
 
@@ -1624,6 +1663,19 @@ static void ipc_imem_probe_work(struct work_struct *work)
 			if (!ret)
 				msleep(300);
 			ipc_imem_probe_dump(imem, "post-close");
+			if (!ret && iosm_probe_rti_boot) {
+				u8 mbuf[8];
+				u32 mn = 0;
+				int mret;
+
+				mret = ipc_imem_sys_devlink_read(imem->ipc_devlink,
+								 mbuf,
+								 sizeof(mbuf),
+								 &mn);
+				dev_info(imem->dev,
+					 "probe: post-close read ret %d len %u: %*phN\n",
+					 mret, mn, (int)mn, mbuf);
+			}
 		}
 
 ticket_out:
@@ -1642,7 +1694,7 @@ ticket_out:
 			ipc_pm_trigger(&imem->ipc_protocol->pm,
 				       IPC_PM_UNIT_IRQ, true);
 		ipc_imem_probe_dump(imem, "pre-ebl");
-		msleep(200);
+		msleep(iosm_probe_rti_boot ? 1000 : 200);
 		ret = request_firmware(&ebl, "intel/xmm7360/ebl.img", imem->dev);
 		if (ret) {
 			dev_err(imem->dev, "probe: no ebl.img: %d\n", ret);
@@ -1650,12 +1702,27 @@ ticket_out:
 		}
 		dev_info(imem->dev, "probe: loading EBL (%zu bytes), stage %#x\n",
 			 ebl->size, ipc_mmio_get_exec_stage(imem->mmio));
-		ret = ipc_flash_boot_ebl(imem->ipc_devlink, ebl,
-					 probe_ticket);
+		if (iosm_probe_rti_boot)
+			ret = ipc_flash_boot_ebl_ktl(imem->ipc_devlink, ebl);
+		else
+			ret = ipc_flash_boot_ebl(imem->ipc_devlink, ebl,
+						 probe_ticket);
 		dev_info(imem->dev, "probe: EBL ret %d stage %#x\n", ret,
 			 ipc_mmio_get_exec_stage(imem->mmio));
 		ipc_imem_probe_dump(imem, "post-ebl");
-		if (ret && probe_ticket) {
+		if (!ret && iosm_probe_rti_boot) {
+			u8 sbuf[128];
+			u32 sn = 0;
+			int sret = ipc_imem_sys_devlink_read(imem->ipc_devlink,
+							     sbuf,
+							     sizeof(sbuf),
+							     &sn);
+
+			dev_info(imem->dev,
+				 "probe: EBL start packet ret %d len %u: %*phN\n",
+				 sret, sn, (int)min_t(u32, sn, 128), sbuf);
+		}
+		if (ret && probe_ticket && probe_ebl_swap) {
 			struct ipc_mem_channel *ch =
 				imem->ipc_devlink->devlink_sio.channel;
 			struct ipc_pipe tmp;

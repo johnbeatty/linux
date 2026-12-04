@@ -217,6 +217,9 @@ int ipc_flash_boot_psi(struct iosm_devlink *ipc_devlink,
 int ipc_flash_boot_ebl(struct iosm_devlink *ipc_devlink,
 		       const struct firmware *fw, bool nowait);
 
+int ipc_flash_boot_ebl_ktl(struct iosm_devlink *ipc_devlink,
+			   const struct firmware *fw);
+
 int ipc_flash_boot_set_capabilities(struct iosm_devlink *ipc_devlink,
 				    u8 *mdm_rsp);
 
