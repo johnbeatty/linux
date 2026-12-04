@@ -1343,6 +1343,10 @@ MODULE_PARM_DESC(probe_personalization,
 
 static void ipc_imem_probe_work(struct work_struct *work)
 {
+	static const char *const images[] = {
+		"intel/xmm7360/psi.img",
+		"intel/xmm7360/restorepsi.img",
+	};
 	struct iosm_imem *imem = container_of(work, struct iosm_imem,
 					      probe_work.work);
 	struct iosm_rpsi_cmd cmd;
@@ -1351,21 +1355,27 @@ static void ipc_imem_probe_work(struct work_struct *work)
 	u32 n = 0;
 	int ret, i;
 
-	ret = request_firmware(&psi, "intel/xmm7360/restorepsi.img", imem->dev);
-	if (ret) {
-		dev_err(imem->dev, "probe: no restore PSI: %d\n", ret);
-		return;
+	for (i = 0; i < ARRAY_SIZE(images); i++) {
+		ret = request_firmware(&psi, images[i], imem->dev);
+		if (ret) {
+			dev_err(imem->dev, "probe: no %s: %d\n", images[i],
+				ret);
+			continue;
+		}
+		dev_info(imem->dev, "probe: trying %s (%zu bytes), stage %#x\n",
+			 images[i], psi->size,
+			 ipc_mmio_get_exec_stage(imem->mmio));
+		ret = ipc_flash_boot_psi(imem->ipc_devlink, psi);
+		release_firmware(psi);
+		dev_info(imem->dev,
+			 "probe: %s ret %d rom_exit %#x stage %#x phase %d\n",
+			 images[i], ret, imem->rom_exit_code,
+			 ipc_mmio_get_exec_stage(imem->mmio), imem->phase);
+		if (!ret)
+			break;
 	}
-	dev_info(imem->dev, "probe: restore PSI %zu bytes, stage %#x\n",
-		 psi->size, ipc_mmio_get_exec_stage(imem->mmio));
-	ret = ipc_flash_boot_psi(imem->ipc_devlink, psi);
-	release_firmware(psi);
-	dev_info(imem->dev,
-		 "probe: restore PSI ret %d rom_exit %#x stage %#x phase %d\n",
-		 ret, imem->rom_exit_code, ipc_mmio_get_exec_stage(imem->mmio),
-		 imem->phase);
 	if (ret) {
-		dev_err(imem->dev, "probe: the ROM still refuses the image\n");
+		dev_err(imem->dev, "probe: the ROM refuses both PSI images\n");
 		return;
 	}
 
