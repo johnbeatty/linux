@@ -1362,10 +1362,15 @@ module_param(probe_ticket_wait, bool, 0644);
 MODULE_PARM_DESC(probe_ticket_wait,
 		 "Wait for bbticket_live.der after reading the PSI nonce (bring-up)");
 
-static bool probe_ebl_swap;
-module_param(probe_ebl_swap, bool, 0644);
+bool iosm_probe_ebl_swap;
+module_param_named(probe_ebl_swap, iosm_probe_ebl_swap, bool, 0644);
 MODULE_PARM_DESC(probe_ebl_swap,
 		 "Try the boot pair with the uplink/downlink pipes swapped (bring-up)");
+
+bool iosm_probe_ebl_reopen;
+module_param_named(probe_ebl_reopen, iosm_probe_ebl_reopen, bool, 0644);
+MODULE_PARM_DESC(probe_ebl_reopen,
+		 "Close and reopen the boot pipes after the secure close (bring-up)");
 
 /* The iPhone PSI uses Apple's RTI personality: boot pipes 0/1 carry 128
  * transfer descriptors at exec stage 0xfeedbeef, not the 6/3 entries of the
@@ -1722,7 +1727,7 @@ ticket_out:
 				 "probe: EBL start packet ret %d len %u: %*phN\n",
 				 sret, sn, (int)min_t(u32, sn, 128), sbuf);
 		}
-		if (ret && probe_ticket && probe_ebl_swap) {
+		if (ret && probe_ticket && iosm_probe_ebl_swap) {
 			struct ipc_mem_channel *ch =
 				imem->ipc_devlink->devlink_sio.channel;
 			struct ipc_pipe tmp;

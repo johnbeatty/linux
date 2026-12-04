@@ -674,6 +674,9 @@ ipc_flash_ebl_err:
 	return ret;
 }
 
+extern bool iosm_probe_ebl_reopen;
+extern bool iosm_probe_ebl_swap;
+
 /* Rewind an RTI boot ring after the PSI leaves secure mode.
  *
  * The PSI may restart its pipe read index at zero when it switches to the
@@ -685,26 +688,22 @@ static void ipc_flash_ring_rewind(struct iosm_devlink *ipc_devlink,
 {
 	struct iosm_imem *imem = ipc_devlink->pcie->imem;
 	struct ipc_protocol_ap_shm *shm;
-	int i;
 
 	if (!pipe->tdr_start || !imem->ipc_protocol)
 		return;
 	shm = imem->ipc_protocol->p_ap_shm;
 
-	for (i = 0; i < pipe->nr_of_entries; i++) {
-		pipe->tdr_start[i].buffer.address = 0;
-		pipe->tdr_start[i].scs = 0;
-		pipe->tdr_start[i].next = 0;
-		if (pipe->skbr_start)
-			pipe->skbr_start[i] = NULL;
-	}
+	/* Soft rewind: only move the host producer index.  The next write
+	 * overwrites TDR[0] and skbr_start[0] atomically enough for the
+	 * probe; the stale descriptors are never zeroed while the CP might
+	 * still be DMAing them.
+	 */
 	pipe->old_head = 0;
-	pipe->old_tail = 0;
 	pipe->nr_of_queued_entries = 0;
 	wmb();
 	shm->head_array[pipe->pipe_nr] = 0;
 	dev_info(ipc_devlink->dev,
-		 "EBL/KTL: rewound pipe %d to index 0 (tail %u)\n",
+		 "EBL/KTL: soft-rewound pipe %d to index 0 (tail %u)\n",
 		 pipe->pipe_nr,
 		 le32_to_cpu(shm->tail_array[pipe->pipe_nr]));
 }
@@ -773,7 +772,7 @@ int ipc_flash_boot_ebl_ktl(struct iosm_devlink *ipc_devlink,
 		ipc_flash_ring_rewind(ipc_devlink, &ch->ul_pipe);
 		ret = ipc_flash_ebl_start(ipc_devlink, &cmd, 2);
 	}
-	if (ret) {
+	if (ret && iosm_probe_ebl_reopen) {
 		struct iosm_imem *imem = ipc_devlink->pcie->imem;
 		struct ipc_mem_channel *ch = ipc_devlink->devlink_sio.channel;
 
@@ -785,7 +784,7 @@ int ipc_flash_boot_ebl_ktl(struct iosm_devlink *ipc_devlink,
 					  IPC_HP_CDEV_OPEN))
 			ret = ipc_flash_ebl_start(ipc_devlink, &cmd, 2);
 	}
-	if (ret) {
+	if (ret && iosm_probe_ebl_swap) {
 		struct ipc_mem_channel *ch = ipc_devlink->devlink_sio.channel;
 		struct ipc_pipe tmp;
 
