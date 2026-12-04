@@ -674,6 +674,70 @@ ipc_flash_ebl_err:
 	return ret;
 }
 
+/* Rewind an RTI boot ring after the PSI leaves secure mode.
+ *
+ * The PSI may restart its pipe read index at zero when it switches to the
+ * post-secure-mode stage.  Clear the stale descriptors, move the host head
+ * back to zero and publish it, without touching the CP-owned tail.
+ */
+static void ipc_flash_ring_rewind(struct iosm_devlink *ipc_devlink,
+				  struct ipc_pipe *pipe)
+{
+	struct iosm_imem *imem = ipc_devlink->pcie->imem;
+	struct ipc_protocol_ap_shm *shm;
+	int i;
+
+	if (!pipe->tdr_start || !imem->ipc_protocol)
+		return;
+	shm = imem->ipc_protocol->p_ap_shm;
+
+	for (i = 0; i < pipe->nr_of_entries; i++) {
+		pipe->tdr_start[i].buffer.address = 0;
+		pipe->tdr_start[i].scs = 0;
+		pipe->tdr_start[i].next = 0;
+		if (pipe->skbr_start)
+			pipe->skbr_start[i] = NULL;
+	}
+	pipe->old_head = 0;
+	pipe->old_tail = 0;
+	pipe->nr_of_queued_entries = 0;
+	wmb();
+	shm->head_array[pipe->pipe_nr] = 0;
+	dev_info(ipc_devlink->dev,
+		 "EBL/KTL: rewound pipe %d to index 0 (tail %u)\n",
+		 pipe->pipe_nr,
+		 le32_to_cpu(shm->tail_array[pipe->pipe_nr]));
+}
+
+static int ipc_flash_ebl_start(struct iosm_devlink *ipc_devlink,
+			       struct iosm_rpsi_cmd *cmd, int tries)
+{
+	u8 ack[8];
+	u32 bytes_read;
+	int i, ret;
+
+	for (i = 0; i < tries; i++) {
+		memset(ack, 0, sizeof(ack));
+		bytes_read = 0;
+		ret = ipc_imem_sys_devlink_write_nowait(ipc_devlink,
+							(u8 *)cmd,
+							sizeof(*cmd));
+		if (ret)
+			return ret;
+		ret = ipc_imem_sys_devlink_read(ipc_devlink, ack,
+						sizeof(ack), &bytes_read);
+		dev_info(ipc_devlink->dev,
+			 "EBL/KTL: start %d ret %d len %u ack %*phN\n", i,
+			 ret, bytes_read, (int)min_t(u32, bytes_read, 8), ack);
+		if (!ret && bytes_read == 2 &&
+		    (ack[0] | (ack[1] << 8)) == 0xAA00)
+			return 0;
+		msleep(200);
+	}
+
+	return -EIO;
+}
+
 /* iPhone RTI boot-stage EBL handshake.
  *
  * From libBBUpdaterDynamic (BBUICE16Programmer::sendEBL):
@@ -689,7 +753,7 @@ int ipc_flash_boot_ebl_ktl(struct iosm_devlink *ipc_devlink,
 	const u8 *image = fw->data + IOSM_DEVLINK_HDR_SIZE;
 	u32 bytes_read, len_le;
 	u8 ack[8], chk = 0;
-	int ret, i;
+	int ret;
 	u32 k;
 
 	if (ipc_mmio_get_exec_stage(ipc_devlink->pcie->imem->mmio) !=
@@ -700,26 +764,40 @@ int ipc_flash_boot_ebl_ktl(struct iosm_devlink *ipc_devlink,
 	cmd.cmd = cpu_to_le16(rpsi_cmd_code_ebl);
 	cmd.crc = cpu_to_le16(rpsi_cmd_code_ebl);
 
-	for (i = 0; i < 3; i++) {
-		memset(ack, 0, sizeof(ack));
-		bytes_read = 0;
-		ret = ipc_imem_sys_devlink_write_nowait(ipc_devlink,
-							(u8 *)&cmd,
-							sizeof(cmd));
-		if (ret)
-			break;
-		ret = ipc_imem_sys_devlink_read(ipc_devlink, ack,
-						sizeof(ack), &bytes_read);
+	ret = ipc_flash_ebl_start(ipc_devlink, &cmd, 3);
+	if (ret) {
+		struct ipc_mem_channel *ch = ipc_devlink->devlink_sio.channel;
+
 		dev_info(ipc_devlink->dev,
-			 "EBL/KTL: start %d ret %d len %u ack %*phN\n", i,
-			 ret, bytes_read, (int)min_t(u32, bytes_read, 8), ack);
-		if (!ret && bytes_read == 2 &&
-		    (ack[0] | (ack[1] << 8)) == 0xAA00)
-			break;
-		msleep(200);
+			 "EBL/KTL: retrying after a UL ring rewind\n");
+		ipc_flash_ring_rewind(ipc_devlink, &ch->ul_pipe);
+		ret = ipc_flash_ebl_start(ipc_devlink, &cmd, 2);
 	}
-	if (ret || bytes_read != 2 ||
-	    (ack[0] | (ack[1] << 8)) != 0xAA00) {
+	if (ret) {
+		struct iosm_imem *imem = ipc_devlink->pcie->imem;
+		struct ipc_mem_channel *ch = ipc_devlink->devlink_sio.channel;
+
+		dev_info(ipc_devlink->dev,
+			 "EBL/KTL: closing and reopening the boot pipes\n");
+		ipc_imem_pipe_close(imem, &ch->ul_pipe);
+		ipc_imem_pipe_close(imem, &ch->dl_pipe);
+		if (ipc_imem_channel_open(imem, ch->channel_id,
+					  IPC_HP_CDEV_OPEN))
+			ret = ipc_flash_ebl_start(ipc_devlink, &cmd, 2);
+	}
+	if (ret) {
+		struct ipc_mem_channel *ch = ipc_devlink->devlink_sio.channel;
+		struct ipc_pipe tmp;
+
+		dev_info(ipc_devlink->dev,
+			 "EBL/KTL: retrying on the swapped boot pair\n");
+		tmp = ch->ul_pipe;
+		ch->ul_pipe = ch->dl_pipe;
+		ch->dl_pipe = tmp;
+		ipc_flash_ring_rewind(ipc_devlink, &ch->ul_pipe);
+		ret = ipc_flash_ebl_start(ipc_devlink, &cmd, 2);
+	}
+	if (ret) {
 		dev_err(ipc_devlink->dev, "EBL/KTL: no 0xAA00 start ack\n");
 		return -EIO;
 	}
