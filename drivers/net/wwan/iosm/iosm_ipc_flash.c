@@ -512,7 +512,7 @@ int ipc_flash_boot_ebl(struct iosm_devlink *ipc_devlink,
 	u32 ebl_size = fw->size - IOSM_DEVLINK_HDR_SIZE;
 	u8 read_data[64];
 	u32 bytes_read = 0;
-	int ret;
+	int ret, i;
 
 	if (ipc_mmio_get_exec_stage(ipc_devlink->pcie->imem->mmio) !=
 				    IPC_MEM_EXEC_STAGE_PSI) {
@@ -544,11 +544,18 @@ int ipc_flash_boot_ebl(struct iosm_devlink *ipc_devlink,
 		goto ipc_flash_ebl_err;
 	}
 
-	memset(read_data, 0, sizeof(read_data));
-	ret = ipc_imem_sys_devlink_read(ipc_devlink, read_data,
-					sizeof(read_data), &bytes_read);
-	dev_info(ipc_devlink->dev, "EBL: start ack ret %d len %u: %*phN\n",
-		 ret, bytes_read, (int)bytes_read, read_data);
+	for (i = 0; i < (nowait ? 3 : 1); i++) {
+		memset(read_data, 0, sizeof(read_data));
+		bytes_read = 0;
+		ret = ipc_imem_sys_devlink_read(ipc_devlink, read_data,
+						sizeof(read_data), &bytes_read);
+		dev_info(ipc_devlink->dev,
+			 "EBL: start ack %d ret %d len %u: %*phN\n", i, ret,
+			 bytes_read, (int)bytes_read, read_data);
+		if (!ret && bytes_read)
+			break;
+		msleep(100);
+	}
 	if (ret) {
 		dev_err(ipc_devlink->dev, "rpsi_cmd_code_ebl read failed");
 		goto ipc_flash_ebl_err;

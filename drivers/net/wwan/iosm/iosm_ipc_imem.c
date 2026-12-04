@@ -10,6 +10,7 @@
 #include "iosm_ipc_flash.h"
 #include "iosm_ipc_imem.h"
 #include "iosm_ipc_port.h"
+#include "iosm_ipc_protocol.h"
 #include "iosm_ipc_trace.h"
 #include "iosm_ipc_debugfs.h"
 
@@ -1390,6 +1391,22 @@ static void ipc_imem_probe_dump(struct iosm_imem *imem, const char *tag)
 		 ioread32(imem->pcie->ipc_regs + 0x24),
 		 ioread32(imem->pcie->ipc_regs + 0x28),
 		 ioread32(imem->pcie->ipc_regs + 0x2c));
+	if (imem->ipc_protocol) {
+		struct iosm_pm *pm = &imem->ipc_protocol->pm;
+
+		dev_info(imem->dev,
+			 "probe[%s]: pm host %d ap %d cp %d pend %d dbw %#x %#x %#x\n",
+			 tag, pm->host_pm_state, pm->ap_state, pm->cp_state,
+			 pm->pending_hpda_update,
+			 ioread32(imem->pcie->ipc_regs +
+				  imem->pcie->doorbell_write),
+			 ioread32(imem->pcie->ipc_regs +
+				  imem->pcie->doorbell_write +
+				  imem->pcie->doorbell_reg_offset),
+			 ioread32(imem->pcie->ipc_regs +
+				  imem->pcie->doorbell_write +
+				  2 * imem->pcie->doorbell_reg_offset));
+	}
 }
 
 static void ipc_imem_probe_work(struct work_struct *work)
@@ -1597,6 +1614,13 @@ ticket_out:
 	if (probe_ebl) {
 		const struct firmware *ebl;
 
+		/* The CP may drop to a low-power state once the secure
+		 * exchange is done; wake it before the EBL handshake.
+		 */
+		if (probe_ticket && imem->ipc_protocol)
+			ipc_pm_trigger(&imem->ipc_protocol->pm,
+				       IPC_PM_UNIT_IRQ, true);
+		ipc_imem_probe_dump(imem, "pre-ebl");
 		msleep(200);
 		ret = request_firmware(&ebl, "intel/xmm7360/ebl.img", imem->dev);
 		if (ret) {
@@ -1610,6 +1634,7 @@ ticket_out:
 		release_firmware(ebl);
 		dev_info(imem->dev, "probe: EBL ret %d stage %#x\n", ret,
 			 ipc_mmio_get_exec_stage(imem->mmio));
+		ipc_imem_probe_dump(imem, "post-ebl");
 	}
 }
 
