@@ -597,6 +597,24 @@ int ipc_flash_boot_ebl(struct iosm_devlink *ipc_devlink,
 		goto ipc_flash_ebl_err;
 	}
 
+	/* The ICE16 PSI appends one checksum byte: the XOR of every image
+	 * byte, sent after the image and not counted in the length word.
+	 */
+	{
+		const u8 *p = fw->data + IOSM_DEVLINK_HDR_SIZE;
+		u8 chk = 0;
+		u32 k;
+
+		for (k = 0; k < ebl_size; k++)
+			chk ^= p[k];
+		dev_info(ipc_devlink->dev, "EBL: image xor byte %#x\n", chk);
+		ret = ipc_imem_sys_devlink_write(ipc_devlink, &chk, 1);
+		if (ret) {
+			dev_err(ipc_devlink->dev, "EBL xor write failed");
+			goto ipc_flash_ebl_err;
+		}
+	}
+
 	memset(read_data, 0, sizeof(read_data));
 	bytes_read = 0;
 	ret = ipc_imem_sys_devlink_read(ipc_devlink, read_data,

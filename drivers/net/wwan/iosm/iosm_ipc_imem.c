@@ -1351,6 +1351,11 @@ module_param(probe_restore, bool, 0644);
 MODULE_PARM_DESC(probe_restore,
 		 "Try the restore PSI first instead of the normal PSI (bring-up)");
 
+static bool probe_ticket;
+module_param(probe_ticket, bool, 0644);
+MODULE_PARM_DESC(probe_ticket,
+		 "Push bbticket.der to the secure PSI before the EBL (bring-up)");
+
 static void ipc_imem_probe_dump(struct iosm_imem *imem, const char *tag)
 {
 	struct iosm_mmio *m = imem->mmio;
@@ -1369,6 +1374,17 @@ static void ipc_imem_probe_dump(struct iosm_imem *imem, const char *tag)
 		 ioread32(imem->pcie->ipc_regs + 0x4),
 		 ioread32(imem->pcie->ipc_regs + 0x8),
 		 ioread32(imem->pcie->ipc_regs + 0xc));
+	dev_info(imem->dev,
+		 "probe[%s]: bar0 %#x %#x %#x %#x %#x %#x %#x %#x\n",
+		 tag,
+		 ioread32(imem->pcie->ipc_regs + 0x10),
+		 ioread32(imem->pcie->ipc_regs + 0x14),
+		 ioread32(imem->pcie->ipc_regs + 0x18),
+		 ioread32(imem->pcie->ipc_regs + 0x1c),
+		 ioread32(imem->pcie->ipc_regs + 0x20),
+		 ioread32(imem->pcie->ipc_regs + 0x24),
+		 ioread32(imem->pcie->ipc_regs + 0x28),
+		 ioread32(imem->pcie->ipc_regs + 0x2c));
 }
 
 static void ipc_imem_probe_work(struct work_struct *work)
@@ -1459,6 +1475,70 @@ static void ipc_imem_probe_work(struct work_struct *work)
 		}
 		dev_info(imem->dev, "probe: 0xEE read %d len %u: %*phN\n",
 			 ret, n, (int)min_t(u32, n, (u32)sizeof(rsp)), rsp);
+	}
+
+	if (probe_ticket) {
+		const struct firmware *ticket;
+		u8 *frame, *treq;
+		u32 tn = 0;
+		u16 tlen;
+
+		ret = request_firmware(&ticket, "intel/xmm7360/bbticket.der",
+				       imem->dev);
+		if (ret) {
+			dev_err(imem->dev, "probe: no bbticket.der: %d\n", ret);
+			return;
+		}
+		tlen = (u16)ticket->size;
+		frame = kmalloc(2 + tlen, GFP_KERNEL);
+		treq = kmalloc(4096, GFP_KERNEL);
+		if (!frame || !treq) {
+			kfree(frame);
+			kfree(treq);
+			release_firmware(ticket);
+			return;
+		}
+		frame[0] = tlen & 0xff;
+		frame[1] = (tlen >> 8) & 0xff;
+		memcpy(frame + 2, ticket->data, tlen);
+		release_firmware(ticket);
+
+		dev_info(imem->dev, "probe: ticket push %u bytes (frame %u)\n",
+			 tlen, 2 + tlen);
+		ipc_imem_probe_dump(imem, "pre-ticket");
+		ret = ipc_imem_sys_devlink_send_cmd(imem->ipc_devlink, frame,
+						    2 + tlen, 1000);
+		kfree(frame);
+		dev_info(imem->dev, "probe: ticket send %d\n", ret);
+		if (ret)
+			goto ticket_out;
+
+		for (i = 0; i < 3; i++) {
+			ret = ipc_imem_sys_devlink_read(imem->ipc_devlink, treq,
+							4096, &tn);
+			if (!ret && tn)
+				break;
+			msleep(100);
+		}
+		dev_info(imem->dev, "probe: ticket read %d len %u: %*phN\n",
+			 ret, tn, (int)min_t(u32, tn, 256), treq);
+		ipc_imem_probe_dump(imem, "post-ticket");
+
+		/* Bare u16 0x0EC1: make the PSI leave Secure mode. */
+		{
+			u8 close[2] = { 0xC1, 0x0E };
+
+			ret = ipc_imem_sys_devlink_send_cmd(imem->ipc_devlink,
+							    close,
+							    sizeof(close),
+							    1000);
+			dev_info(imem->dev, "probe: ticket close %d\n", ret);
+		}
+
+ticket_out:
+		kfree(treq);
+		if (ret)
+			return;
 	}
 
 	if (probe_ebl) {
