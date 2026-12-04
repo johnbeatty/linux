@@ -1407,6 +1407,16 @@ static void ipc_imem_probe_dump(struct iosm_imem *imem, const char *tag)
 				  imem->pcie->doorbell_write +
 				  2 * imem->pcie->doorbell_reg_offset));
 	}
+	if (imem->ipc_devlink && imem->ipc_devlink->devlink_sio.channel) {
+		struct ipc_mem_channel *ch =
+			imem->ipc_devlink->devlink_sio.channel;
+
+		dev_info(imem->dev,
+			 "probe[%s]: ch %d state %d open %d ul %u q %u\n",
+			 tag, ch->channel_id, ch->state,
+			 ch->ul_pipe.is_open, skb_queue_len(&ch->ul_list),
+			 ch->ul_pipe.nr_of_queued_entries);
+	}
 }
 
 static void ipc_imem_probe_work(struct work_struct *work)
@@ -1631,10 +1641,29 @@ ticket_out:
 			 ebl->size, ipc_mmio_get_exec_stage(imem->mmio));
 		ret = ipc_flash_boot_ebl(imem->ipc_devlink, ebl,
 					 probe_ticket);
-		release_firmware(ebl);
 		dev_info(imem->dev, "probe: EBL ret %d stage %#x\n", ret,
 			 ipc_mmio_get_exec_stage(imem->mmio));
 		ipc_imem_probe_dump(imem, "post-ebl");
+		if (ret && probe_ticket) {
+			struct ipc_mem_channel *ch;
+
+			dev_info(imem->dev,
+				 "probe: reopening the devlink channel\n");
+			ch = ipc_imem_sys_devlink_open(imem);
+			dev_info(imem->dev, "probe: reopen %s state %d\n",
+				 ch ? "ok" : "failed", ch ? ch->state : -1);
+			ipc_imem_probe_dump(imem, "post-reopen");
+			if (ch) {
+				ret = ipc_flash_boot_ebl(imem->ipc_devlink, ebl,
+							 true);
+				dev_info(imem->dev,
+					 "probe: EBL retry %d stage %#x\n",
+					 ret,
+					 ipc_mmio_get_exec_stage(imem->mmio));
+				ipc_imem_probe_dump(imem, "post-retry");
+			}
+		}
+		release_firmware(ebl);
 	}
 }
 
