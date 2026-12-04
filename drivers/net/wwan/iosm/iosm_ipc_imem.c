@@ -1661,6 +1661,9 @@ ticket_out:
 			ch->dl_pipe.old_head = 0;
 			ch->dl_pipe.old_tail = 0;
 			ch->dl_pipe.nr_of_queued_entries = 0;
+			if (imem->ipc_protocol && imem->ipc_protocol->p_ap_shm)
+				imem->ipc_protocol->p_ap_shm->
+					head_array[ch->ul_pipe.pipe_nr] = 0;
 			ipc_imem_probe_dump(imem, "post-swap");
 			ret = ipc_flash_boot_ebl(imem->ipc_devlink, ebl, true);
 			dev_info(imem->dev,
