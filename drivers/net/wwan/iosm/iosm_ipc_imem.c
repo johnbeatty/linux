@@ -1341,6 +1341,16 @@ module_param(probe_personalization, bool, 0644);
 MODULE_PARM_DESC(probe_personalization,
 		 "Load restore PSI and query the 0xEE personalization info (bring-up)");
 
+static bool probe_ebl;
+module_param(probe_ebl, bool, 0644);
+MODULE_PARM_DESC(probe_ebl,
+		 "After PSI is up, load the EBL image (bring-up)");
+
+static bool probe_restore;
+module_param(probe_restore, bool, 0644);
+MODULE_PARM_DESC(probe_restore,
+		 "Try the restore PSI first instead of the normal PSI (bring-up)");
+
 static void ipc_imem_probe_dump(struct iosm_imem *imem, const char *tag)
 {
 	struct iosm_mmio *m = imem->mmio;
@@ -1363,10 +1373,16 @@ static void ipc_imem_probe_dump(struct iosm_imem *imem, const char *tag)
 
 static void ipc_imem_probe_work(struct work_struct *work)
 {
-	static const char *const images[] = {
+	static const char *const images_normal[] = {
 		"intel/xmm7360/psi.img",
 		"intel/xmm7360/restorepsi.img",
 	};
+	static const char *const images_restore[] = {
+		"intel/xmm7360/restorepsi.img",
+		"intel/xmm7360/psi.img",
+	};
+	const char *const *images = probe_restore ? images_restore :
+							 images_normal;
 	struct iosm_imem *imem = container_of(work, struct iosm_imem,
 					      probe_work.work);
 	struct iosm_rpsi_cmd cmd;
@@ -1377,7 +1393,7 @@ static void ipc_imem_probe_work(struct work_struct *work)
 
 	ipc_imem_probe_dump(imem, "pre");
 
-	for (i = 0; i < ARRAY_SIZE(images); i++) {
+	for (i = 0; i < ARRAY_SIZE(images_normal); i++) {
 		ret = request_firmware(&psi, images[i], imem->dev);
 		if (ret) {
 			dev_err(imem->dev, "probe: no %s: %d\n", images[i],
@@ -1408,24 +1424,59 @@ static void ipc_imem_probe_work(struct work_struct *work)
 	dev_info(imem->dev, "probe: PSI is running, ipc state %#x\n",
 		 ipc_mmio_get_ipc_state(imem->mmio));
 
-	cmd.param.dword = 0;
-	cmd.cmd = cpu_to_le16(0xEE);
-	cmd.crc = cpu_to_le16(0xEE);
-	ret = ipc_imem_sys_devlink_send_cmd(imem->ipc_devlink, (u8 *)&cmd,
-					    sizeof(cmd), 1000);
-	dev_info(imem->dev, "probe: 0xEE send %d\n", ret);
-	if (ret)
-		return;
-
 	for (i = 0; i < 3; i++) {
-		ret = ipc_imem_sys_devlink_read(imem->ipc_devlink, rsp,
-						sizeof(rsp), &n);
-		if (!ret && n)
+		u8 dbuf[64];
+		u32 dn = 0;
+
+		ret = ipc_imem_sys_devlink_read(imem->ipc_devlink, dbuf,
+						sizeof(dbuf), &dn);
+		if (ret) {
+			dev_info(imem->dev, "probe: drain %d ret %d\n", i, ret);
 			break;
-		msleep(100);
+		}
+		dev_info(imem->dev, "probe: drain %d len %u: %*phN\n", i, dn,
+			 (int)min_t(u32, dn, 64), dbuf);
 	}
-	dev_info(imem->dev, "probe: 0xEE read %d len %u: %*phN\n", ret, n,
-		 (int)min_t(u32, n, (u32)sizeof(rsp)), rsp);
+	ret = 0;
+
+	if (probe_personalization) {
+		cmd.param.dword = 0;
+		cmd.cmd = cpu_to_le16(0xEE);
+		cmd.crc = cpu_to_le16(0xEE);
+		ret = ipc_imem_sys_devlink_send_cmd(imem->ipc_devlink,
+						    (u8 *)&cmd, sizeof(cmd),
+						    1000);
+		dev_info(imem->dev, "probe: 0xEE send %d\n", ret);
+		if (ret)
+			return;
+
+		for (i = 0; i < 3; i++) {
+			ret = ipc_imem_sys_devlink_read(imem->ipc_devlink, rsp,
+							sizeof(rsp), &n);
+			if (!ret && n)
+				break;
+			msleep(100);
+		}
+		dev_info(imem->dev, "probe: 0xEE read %d len %u: %*phN\n",
+			 ret, n, (int)min_t(u32, n, (u32)sizeof(rsp)), rsp);
+	}
+
+	if (probe_ebl) {
+		const struct firmware *ebl;
+
+		msleep(200);
+		ret = request_firmware(&ebl, "intel/xmm7360/ebl.img", imem->dev);
+		if (ret) {
+			dev_err(imem->dev, "probe: no ebl.img: %d\n", ret);
+			return;
+		}
+		dev_info(imem->dev, "probe: loading EBL (%zu bytes), stage %#x\n",
+			 ebl->size, ipc_mmio_get_exec_stage(imem->mmio));
+		ret = ipc_flash_boot_ebl(imem->ipc_devlink, ebl);
+		release_firmware(ebl);
+		dev_info(imem->dev, "probe: EBL ret %d stage %#x\n", ret,
+			 ipc_mmio_get_exec_stage(imem->mmio));
+	}
 }
 
 static bool auto_flash;
@@ -1603,7 +1654,7 @@ struct iosm_imem *ipc_imem_init(struct iosm_pcie *pcie, unsigned int device_id,
 		set_bit(IOSM_DEVLINK_INIT, &ipc_imem->flag);
 		if (auto_flash)
 			schedule_delayed_work(&ipc_imem->auto_flash_work, 0);
-		if (probe_personalization)
+		if (probe_personalization || probe_ebl)
 			schedule_delayed_work(&ipc_imem->probe_work, 0);
 	}
 	return ipc_imem;

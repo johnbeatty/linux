@@ -478,6 +478,9 @@ int ipc_flash_boot_psi(struct iosm_devlink *ipc_devlink,
 		goto ipc_flash_psi_free;
 	}
 
+	dev_info(ipc_devlink->dev, "PSI: ack len %u bytes %02x %02x\n",
+		 bytes_read, read_data[0], read_data[1]);
+
 	snprintf(psi_ack_byte, sizeof(psi_ack_byte), "%x%x", read_data[0],
 		 read_data[1]);
 	devlink_flash_update_status_notify(ipc_devlink->devlink_ctx,
@@ -507,8 +510,8 @@ int ipc_flash_boot_ebl(struct iosm_devlink *ipc_devlink,
 		       const struct firmware *fw)
 {
 	u32 ebl_size = fw->size - IOSM_DEVLINK_HDR_SIZE;
-	u8 read_data[2];
-	u32 bytes_read;
+	u8 read_data[64];
+	u32 bytes_read = 0;
 	int ret;
 
 	if (ipc_mmio_get_exec_stage(ipc_devlink->pcie->imem->mmio) !=
@@ -519,7 +522,8 @@ int ipc_flash_boot_ebl(struct iosm_devlink *ipc_devlink,
 		return -EINVAL;
 	}
 
-	dev_dbg(ipc_devlink->dev, "Boot transfer EBL");
+	dev_info(ipc_devlink->dev, "EBL: start cmd %#x size %u\n",
+		 rpsi_cmd_code_ebl, ebl_size);
 	ret = ipc_devlink_send_cmd(ipc_devlink, rpsi_cmd_code_ebl,
 				   IOSM_RPSI_LOAD_SIZE);
 	if (ret) {
@@ -527,14 +531,42 @@ int ipc_flash_boot_ebl(struct iosm_devlink *ipc_devlink,
 		goto ipc_flash_ebl_err;
 	}
 
-	ret = ipc_imem_sys_devlink_read(ipc_devlink, read_data, IOSM_READ_SIZE,
-					&bytes_read);
+	memset(read_data, 0, sizeof(read_data));
+	ret = ipc_imem_sys_devlink_read(ipc_devlink, read_data,
+					sizeof(read_data), &bytes_read);
+	dev_info(ipc_devlink->dev, "EBL: start ack ret %d len %u: %*phN\n",
+		 ret, bytes_read, (int)bytes_read, read_data);
 	if (ret) {
 		dev_err(ipc_devlink->dev, "rpsi_cmd_code_ebl read failed");
 		goto ipc_flash_ebl_err;
 	}
 
-	if (bytes_read != IOSM_READ_SIZE) {
+	if (bytes_read >= 8) {
+		u32 type, plen;
+		u8 *payload;
+
+		memcpy(&type, read_data, 4);
+		memcpy(&plen, read_data + 4, 4);
+		dev_info(ipc_devlink->dev,
+			 "EBL: packet type %#x len %u, reading payload\n",
+			 type, plen);
+		if (!plen || plen > 4096) {
+			ret = -EINVAL;
+			goto ipc_flash_ebl_err;
+		}
+		payload = kmalloc(plen, GFP_KERNEL);
+		if (!payload) {
+			ret = -ENOMEM;
+			goto ipc_flash_ebl_err;
+		}
+		bytes_read = 0;
+		ret = ipc_imem_sys_devlink_read(ipc_devlink, payload, plen,
+						&bytes_read);
+		dev_info(ipc_devlink->dev,
+			 "EBL: payload ret %d len %u: %*phN\n", ret,
+			 bytes_read, (int)min_t(u32, bytes_read, 128),
+			 payload);
+		kfree(payload);
 		ret = -EINVAL;
 		goto ipc_flash_ebl_err;
 	}
@@ -546,15 +578,14 @@ int ipc_flash_boot_ebl(struct iosm_devlink *ipc_devlink,
 		goto ipc_flash_ebl_err;
 	}
 
-	ret = ipc_imem_sys_devlink_read(ipc_devlink, read_data, IOSM_READ_SIZE,
-					&bytes_read);
+	memset(read_data, 0, sizeof(read_data));
+	bytes_read = 0;
+	ret = ipc_imem_sys_devlink_read(ipc_devlink, read_data,
+					sizeof(read_data), &bytes_read);
+	dev_info(ipc_devlink->dev, "EBL: length ack ret %d len %u: %*phN\n",
+		 ret, bytes_read, (int)bytes_read, read_data);
 	if (ret) {
 		dev_err(ipc_devlink->dev, "EBL read failed");
-		goto ipc_flash_ebl_err;
-	}
-
-	if (bytes_read != IOSM_READ_SIZE) {
-		ret = -EINVAL;
 		goto ipc_flash_ebl_err;
 	}
 
@@ -566,28 +597,24 @@ int ipc_flash_boot_ebl(struct iosm_devlink *ipc_devlink,
 		goto ipc_flash_ebl_err;
 	}
 
-	ret = ipc_imem_sys_devlink_read(ipc_devlink, read_data, IOSM_READ_SIZE,
-					&bytes_read);
+	memset(read_data, 0, sizeof(read_data));
+	bytes_read = 0;
+	ret = ipc_imem_sys_devlink_read(ipc_devlink, read_data,
+					sizeof(read_data), &bytes_read);
+	dev_info(ipc_devlink->dev, "EBL: data ack ret %d len %u: %*phN\n",
+		 ret, bytes_read, (int)bytes_read, read_data);
 	if (ret) {
 		dev_err(ipc_devlink->dev, "EBL read failed");
-		goto ipc_flash_ebl_err;
-	}
-
-	if (bytes_read != IOSM_READ_SIZE) {
-		ret = -EINVAL;
 		goto ipc_flash_ebl_err;
 	}
 
 	ret = ipc_imem_sys_devlink_read(ipc_devlink,
 					ipc_devlink->ebl_ctx.m_ebl_resp,
 					IOSM_EBL_RSP_SIZE, &bytes_read);
-	if (ret) {
+	dev_info(ipc_devlink->dev, "EBL: response ret %d len %u\n",
+		 ret, bytes_read);
+	if (ret)
 		dev_err(ipc_devlink->dev, "EBL response read failed");
-		goto ipc_flash_ebl_err;
-	}
-
-	if (bytes_read != IOSM_EBL_RSP_SIZE)
-		ret = -EINVAL;
 
 ipc_flash_ebl_err:
 	return ret;
