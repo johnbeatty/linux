@@ -849,7 +849,8 @@ int ipc_flash_boot_ebl_ktl(struct iosm_devlink *ipc_devlink,
  * PSI-driven EBL load.  The ICE16 PSI's logic_ebl_loader sends 0xAA00
  * first, then expects the 4-byte image length, replies 0xCCCC, receives
  * the image plus its XOR byte, and finally returns the 0xA5 download
- * acknowledgement.  There is no host start command.
+ * acknowledgement.  The host sends the 8-byte enhanced command 0x02
+ * first; the PSI then answers with 0xAA00.
  */
 int ipc_flash_boot_ebl_ktl_read(struct iosm_devlink *ipc_devlink,
 				const struct firmware *fw)
@@ -884,7 +885,7 @@ int ipc_flash_boot_ebl_ktl_read(struct iosm_devlink *ipc_devlink,
 		msleep(50);
 	}
 
-	for (k = 0; k < 8; k++) {
+	for (k = 0; k < 3; k++) {
 		ipc_imem_probe_dl_poll(ipc_devlink->pcie->imem);
 		memset(ack, 0, 8);
 		bytes_read = 0;
@@ -894,12 +895,14 @@ int ipc_flash_boot_ebl_ktl_read(struct iosm_devlink *ipc_devlink,
 			 "EBL/KTL: PSI start %u ret %d len %u ack %*phN\n",
 			 k, ret, bytes_read,
 			 (int)min_t(u32, bytes_read, 8), ack);
-		if (ret)
-			break;
-		if (bytes_read >= 2 && ack[0] == 0xAA && ack[1] == 0x00)
+		if (ret) {
+			msleep(100);
+			continue;
+		}
+		if (bytes_read >= 2 && (ack[0] | (ack[1] << 8)) == 0xAA00)
 			break;
 	}
-	if (ret || bytes_read < 2 || ack[0] != 0xAA || ack[1] != 0x00) {
+	if (ret || bytes_read < 2 || (ack[0] | (ack[1] << 8)) != 0xAA00) {
 		dev_err(ipc_devlink->dev, "EBL/KTL: no PSI 0xAA00 start\n");
 		return -EIO;
 	}

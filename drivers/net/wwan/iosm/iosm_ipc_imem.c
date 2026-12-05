@@ -1725,23 +1725,6 @@ static void ipc_imem_probe_work(struct work_struct *work)
 		if (ret)
 			goto ticket_out;
 
-		/* Queue the close immediately behind the ticket.  The PSI's
-		 * ticket parser reads one raw message; bffc7f24 then reads
-		 * the next one.  Sending the close early avoids the race
-		 * where the two-byte reader is not yet armed after the hash
-		 * reply.
-		 */
-		{
-			u8 early_close[2] = { 0xC1, 0x0E };
-			int cret;
-
-			cret = ipc_imem_sys_devlink_write_nowait(
-				imem->ipc_devlink, early_close,
-				sizeof(early_close));
-			dev_info(imem->dev,
-				 "probe: early close queued %d\n", cret);
-		}
-
 		for (i = 0; i < 3; i++) {
 			ret = ipc_imem_sys_devlink_read(imem->ipc_devlink, treq,
 							4096, &tn);
@@ -1799,47 +1782,16 @@ static void ipc_imem_probe_work(struct work_struct *work)
 			}
 		}
 
-		/* The host consumed the hash response but may not have been
-		 * able to post a fresh DL buffer, so the normal DL doorbell
-		 * did not fire.  Kick it so the PSI can send its post-close
-		 * ack.
-		 */
-		if (imem->ipc_protocol) {
-			ipc_protocol_doorbell_trigger(imem->ipc_protocol,
-						      IPC_HP_DL_PROCESS);
-			dev_info(imem->dev, "probe: post-ticket DL doorbell\n");
-			msleep(20);
-		}
-
+		/* Bare u16 0x0EC1: make the PSI leave Secure mode. */
 		{
-			dev_info(imem->dev, "probe: waiting for early close\n");
-			if (ipc_imem_wait_close_consumed(imem)) {
-				if (imem->ipc_protocol) {
-					ipc_protocol_doorbell_trigger(
-						imem->ipc_protocol,
-						IPC_HP_DL_PROCESS);
-					dev_info(imem->dev,
-						 "probe: post-close DL doorbell\n");
-					msleep(100);
-				}
-				/* The command loop receives one 8-byte mode packet
-				 * before it reads the next command.  Send the
-				 * enhanced-mode word so 0x02 is not eaten as that
-				 * packet.
-				 */
-				{
-					u8 mode_ack[8] = { 0x00, 0x00, 0x00,
-							   0x00, 0x01, 0xDD,
-							   0x01, 0xDD };
-					int mret;
+			u8 close[2] = { 0xC1, 0x0E };
 
-					mret = ipc_imem_sys_devlink_send_cmd(
-						imem->ipc_devlink, mode_ack,
-						sizeof(mode_ack), 1000);
-					dev_info(imem->dev,
-						 "probe: post-close mode ack %d\n",
-						 mret);
-				}
+			ret = ipc_imem_sys_devlink_send_cmd(imem->ipc_devlink,
+							    close,
+							    sizeof(close),
+							    1000);
+			dev_info(imem->dev, "probe: ticket close %d\n", ret);
+			if (ipc_imem_wait_close_consumed(imem)) {
 				/* The PSI has consumed the close.  Now switch
 				 * the context-info address to the HBI page and
 				 * stop the IOSM handler from touching it.
