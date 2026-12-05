@@ -252,6 +252,13 @@ static int rti_build_page(struct iosm_imem *ipc_imem)
 		dev_warn(ipc_imem->dev, "RTI: mode 2 timeout (BAR2 %#x)\n",
 			 ioread32(pcie->scratchpad + IOSM_HBI_BAR2_MODE));
 
+	/* Tell the CP the two boot-pipe descriptors are ready.  The earlier
+	 * probe only rang the TD doorbell, so this message doorbell was
+	 * never tested.
+	 */
+	rti_doorbell(pcie, rti, RTI_DOORBELL_MSG);
+	dev_info(ipc_imem->dev, "RTI: message doorbell\n");
+
 	dev_info(ipc_imem->dev,
 		 "RTI: control page %pad mode %#x stage %#x\n",
 		 &rti->buf_phys,
