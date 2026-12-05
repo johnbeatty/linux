@@ -6,6 +6,7 @@
 #ifndef IOSM_IPC_IMEM_H
 #define IOSM_IPC_IMEM_H
 
+#include <linux/mutex.h>
 #include <linux/skbuff.h>
 
 #include "iosm_ipc_mmio.h"
@@ -245,6 +246,12 @@ struct ipc_mem_channel {
 	enum ipc_channel_state state;
 	struct completion ul_sem;
 	struct sk_buff_head ul_list;
+	/* Serializes the bring-up blocking sends and their private
+	 * completion.  A timed-out send is drained before the next one.
+	 */
+	struct mutex probe_lock;
+	struct completion probe_ul_sem;
+	bool probe_ul_stale;
 };
 
 /**
@@ -403,7 +410,7 @@ struct iosm_imem *ipc_imem_init(struct iosm_pcie *pcie, unsigned int device_id,
  * @ipc_imem:	Pointer to imem data-struct
  * @sleep:	Set PM Variable to sleep/active
  */
-void ipc_imem_probe_dl_poll(struct iosm_imem *ipc_imem);
+int ipc_imem_probe_dl_poll(struct iosm_imem *ipc_imem);
 void ipc_imem_pm_s2idle_sleep(struct iosm_imem *ipc_imem, bool sleep);
 
 /**

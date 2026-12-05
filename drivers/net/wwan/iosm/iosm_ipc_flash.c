@@ -866,7 +866,11 @@ static int ipc_flash_ktl_start(struct iosm_devlink *ipc_devlink)
 	msleep(50);
 
 	for (k = 0; k < 3; k++) {
-		ipc_imem_probe_dl_poll(imem);
+		int pret = ipc_imem_probe_dl_poll(imem);
+
+		if (pret)
+			dev_warn(ipc_devlink->dev,
+				 "EBL/KTL: DL poll %u queue ret %d\n", k, pret);
 		memset(ack, 0, 8);
 		bytes_read = 0;
 		ret = ipc_imem_sys_devlink_read(ipc_devlink, ack, sizeof(ack),

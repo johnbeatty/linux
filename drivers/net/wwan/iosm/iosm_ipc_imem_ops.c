@@ -10,6 +10,7 @@
 #include "iosm_ipc_imem.h"
 #include "iosm_ipc_imem_ops.h"
 #include "iosm_ipc_port.h"
+#include "iosm_ipc_protocol.h"
 #include "iosm_ipc_task_queue.h"
 
 /* Open a packet data online channel between the network layer and CP. */
@@ -657,55 +658,40 @@ int ipc_imem_sys_devlink_write_nowait(struct iosm_devlink *ipc_devlink,
 }
 EXPORT_SYMBOL_GPL(ipc_imem_sys_devlink_write_nowait);
 
-int ipc_imem_sys_devlink_send_cmd(struct iosm_devlink *ipc_devlink,
-				  unsigned char *buf, int count,
-				  unsigned int timeout_ms){
-	struct iosm_imem *ipc_imem = ipc_devlink->pcie->imem;
-	struct ipc_mem_channel *channel;
-	struct sk_buff *skb;
-	dma_addr_t mapping;
-	int ret;
-
-	if (ipc_imem->phase == IPC_P_ROM)
-		return -EAGAIN;
-
-	channel = ipc_imem->ipc_devlink->devlink_sio.channel;
-
-	skb = ipc_pcie_alloc_skb(ipc_devlink->pcie, count, GFP_KERNEL, &mapping,
-				 DMA_TO_DEVICE, 0);
-	if (!skb)
-		return -ENOMEM;
-
-	skb_put_data(skb, buf, count);
-	ipc_pcie_sync_single_for_device(ipc_devlink->pcie, skb);
-	IPC_CB(skb)->op_type = UL_USR_OP_BLOCKED;
-	skb_queue_tail(&channel->ul_list, skb);
-
-	if (!ipc_imem_call_cdev_write(ipc_imem)) {
-		ret = wait_for_completion_interruptible_timeout(
-			&channel->ul_sem, msecs_to_jiffies(timeout_ms));
-		if (ret <= 0) {
-			/* The skb is owned by the UL ring/tasklet once queued.
-			 * Freeing it here would race a late CP completion.
-			 */
-			dev_err(ipc_devlink->dev,
-				"send timeout %d, leaving skb owned by the ring\n",
-				ret);
-			return ret ? ret : -ETIMEDOUT;
-		}
-	}
-
-	return 0;
-}
-EXPORT_SYMBOL_GPL(ipc_imem_sys_devlink_send_cmd);
-
-/* Bring-up variant: allocate a larger DMA buffer but keep skb->len (and
- * therefore the UL TD SCS length) at the real payload size.  This tests
- * whether a 2-byte close is too short for the CP's receive path.
+/* Wait until every posted bring-up UL TD has been consumed.  The private
+ * probe completion is signalled by the same UL loop that drains the ring, so
+ * once this returns the next send cannot be woken by a stale completion.
  */
-int ipc_imem_sys_devlink_send_cmd_pad(struct iosm_devlink *ipc_devlink,
-				      unsigned char *buf, int count,
-				      int pad, unsigned int timeout_ms)
+static int ipc_imem_probe_drain_ul(struct iosm_imem *ipc_imem,
+				   struct ipc_mem_channel *channel,
+				   unsigned int timeout_ms)
+{
+	struct ipc_protocol_ap_shm *shm = ipc_imem->ipc_protocol->p_ap_shm;
+	unsigned long timeout;
+	u32 p;
+
+	if (!shm)
+		return -EINVAL;
+
+	p = channel->ul_pipe.pipe_nr;
+	timeout = jiffies + msecs_to_jiffies(timeout_ms);
+	do {
+		if (!skb_queue_len(&channel->ul_list) &&
+		    !channel->ul_pipe.nr_of_queued_entries &&
+		    le32_to_cpu(shm->tail_array[p]) ==
+			    le32_to_cpu(shm->head_array[p]))
+			return 0;
+		ipc_imem_call_cdev_write(ipc_imem);
+		msleep(5);
+	} while (time_before(jiffies, timeout));
+
+	return -ETIMEDOUT;
+}
+
+static int ipc_imem_sys_devlink_send_cmd_common(struct iosm_devlink *ipc_devlink,
+						 unsigned char *buf, int count,
+						 int pad,
+						 unsigned int timeout_ms)
 {
 	struct iosm_imem *ipc_imem = ipc_devlink->pcie->imem;
 	struct ipc_mem_channel *channel;
@@ -718,31 +704,84 @@ int ipc_imem_sys_devlink_send_cmd_pad(struct iosm_devlink *ipc_devlink,
 
 	channel = ipc_imem->ipc_devlink->devlink_sio.channel;
 
+	mutex_lock(&channel->probe_lock);
+
+	if (channel->probe_ul_stale) {
+		ret = ipc_imem_probe_drain_ul(ipc_imem, channel, timeout_ms);
+		if (ret) {
+			dev_err(ipc_devlink->dev,
+				"previous UL send did not drain, ret %d\n",
+				ret);
+			goto out_unlock;
+		}
+		channel->probe_ul_stale = false;
+	}
+
 	skb = ipc_pcie_alloc_skb(ipc_devlink->pcie, count + pad, GFP_KERNEL,
 				 &mapping, DMA_TO_DEVICE, 0);
-	if (!skb)
-		return -ENOMEM;
+	if (!skb) {
+		ret = -ENOMEM;
+		goto out_unlock;
+	}
 
 	skb_put_data(skb, buf, count);
 	ipc_pcie_sync_single_for_device(ipc_devlink->pcie, skb);
 	IPC_CB(skb)->op_type = UL_USR_OP_BLOCKED;
+	IPC_CB(skb)->probe_completion = true;
+
+	reinit_completion(&channel->probe_ul_sem);
 	skb_queue_tail(&channel->ul_list, skb);
 
-	if (!ipc_imem_call_cdev_write(ipc_imem)) {
-		ret = wait_for_completion_interruptible_timeout(
-			&channel->ul_sem, msecs_to_jiffies(timeout_ms));
-		if (ret <= 0) {
-			/* The skb is owned by the UL ring/tasklet once queued.
-			 * Freeing it here would race a late CP completion.
-			 */
-			dev_err(ipc_devlink->dev,
-				"send timeout %d, leaving skb owned by the ring\n",
-				ret);
-			return ret ? ret : -ETIMEDOUT;
-		}
+	ret = ipc_imem_call_cdev_write(ipc_imem);
+	if (ret) {
+		/* The tasklet queue was full, so the skb never left
+		 * ul_list; remove it and free it here.
+		 */
+		skb_dequeue_tail(&channel->ul_list);
+		ipc_pcie_kfree_skb(ipc_devlink->pcie, skb);
+		goto out_unlock;
 	}
 
-	return 0;
+	ret = wait_for_completion_interruptible_timeout(
+		&channel->probe_ul_sem, msecs_to_jiffies(timeout_ms));
+	if (ret <= 0) {
+		/* The skb is owned by the UL ring/tasklet once queued.
+		 * Freeing it here would race a late CP completion.  The
+		 * next send drains the ring first.
+		 */
+		channel->probe_ul_stale = true;
+		dev_err(ipc_devlink->dev,
+			"send timeout %d, will drain before the next send\n",
+			ret);
+		ret = ret ? ret : -ETIMEDOUT;
+		goto out_unlock;
+	}
+
+	ret = 0;
+out_unlock:
+	mutex_unlock(&channel->probe_lock);
+	return ret;
+}
+
+int ipc_imem_sys_devlink_send_cmd(struct iosm_devlink *ipc_devlink,
+				  unsigned char *buf, int count,
+				  unsigned int timeout_ms)
+{
+	return ipc_imem_sys_devlink_send_cmd_common(ipc_devlink, buf, count, 0,
+						    timeout_ms);
+}
+EXPORT_SYMBOL_GPL(ipc_imem_sys_devlink_send_cmd);
+
+/* Bring-up variant: allocate a larger DMA buffer but keep skb->len (and
+ * therefore the UL TD SCS length) at the real payload size.  This tests
+ * whether a 2-byte close is too short for the CP's receive path.
+ */
+int ipc_imem_sys_devlink_send_cmd_pad(struct iosm_devlink *ipc_devlink,
+				      unsigned char *buf, int count,
+				      int pad, unsigned int timeout_ms)
+{
+	return ipc_imem_sys_devlink_send_cmd_common(ipc_devlink, buf, count,
+						    pad, timeout_ms);
 }
 EXPORT_SYMBOL_GPL(ipc_imem_sys_devlink_send_cmd_pad);
 

@@ -90,6 +90,10 @@ struct ipc_skb_cb {
 	int direction;
 	int len;
 	u8 op_type;
+	/* Bring-up sends use a private completion so a timed-out transfer
+	 * cannot satisfy a later send on the shared ul_sem.
+	 */
+	bool probe_completion;
 };
 
 /**

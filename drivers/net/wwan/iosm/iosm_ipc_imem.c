@@ -411,21 +411,21 @@ static int ipc_imem_tq_probe_dl_poll(struct iosm_imem *ipc_imem, int arg,
 	return 0;
 }
 
-void ipc_imem_probe_dl_poll(struct iosm_imem *ipc_imem)
+int ipc_imem_probe_dl_poll(struct iosm_imem *ipc_imem)
 {
 	struct ipc_mem_channel *ch;
 
 	if (!ipc_imem || !ipc_imem->ipc_protocol || !ipc_imem->ipc_devlink)
-		return;
+		return -EINVAL;
 	ch = ipc_imem->ipc_devlink->devlink_sio.channel;
 	if (!ch || !ch->dl_pipe.is_open)
-		return;
+		return -ENODEV;
 	/* Serialize with the normal IPC tasklet: it owns the same ring
-	 * indices and skb references.
+	 * indices and skb references.  A full queue is not permission to
+	 * touch the ring from this context; propagate the error instead.
 	 */
-	if (ipc_task_queue_send_task(ipc_imem, ipc_imem_tq_probe_dl_poll, 0,
-				     NULL, 0, true) < 0)
-		ipc_imem_dl_pipe_process(ipc_imem, &ch->dl_pipe);
+	return ipc_task_queue_send_task(ipc_imem, ipc_imem_tq_probe_dl_poll,
+					0, NULL, 0, true);
 }
 
 /* process open uplink pipe */
@@ -458,10 +458,16 @@ static void ipc_imem_ul_pipe_process(struct iosm_imem *ipc_imem,
 			continue;
 
 		/* If the user app was suspended in uplink direction - blocking
-		 * write, resume it.
+		 * write, resume it.  Bring-up sends have their own completion
+		 * so a late completion from a timed-out transfer cannot wake a
+		 * different waiter.
 		 */
-		if (IPC_CB(skb)->op_type == UL_USR_OP_BLOCKED)
-			complete(&channel->ul_sem);
+		if (IPC_CB(skb)->op_type == UL_USR_OP_BLOCKED) {
+			if (IPC_CB(skb)->probe_completion)
+				complete(&channel->probe_ul_sem);
+			else
+				complete(&channel->ul_sem);
+		}
 
 		/* Free the skbuf element. */
 		if (IPC_CB(skb)->op_type == UL_MUX_OP_ADB) {
@@ -1161,6 +1167,8 @@ void ipc_imem_channel_init(struct iosm_imem *ipc_imem, enum ipc_ctype ctype,
 	skb_queue_head_init(&channel->ul_list);
 
 	init_completion(&channel->ul_sem);
+	mutex_init(&channel->probe_lock);
+	init_completion(&channel->probe_ul_sem);
 }
 
 void ipc_imem_channel_update(struct iosm_imem *ipc_imem, int id,
@@ -1482,6 +1490,61 @@ module_param_named(probe_td_dump, probe_td_dump, bool, 0644);
 MODULE_PARM_DESC(probe_td_dump,
 		 "Dump the last DL/UL TD SCS in probe dumps (bring-up)");
 
+static bool probe_bar2_dump;
+module_param_named(probe_bar2_dump, probe_bar2_dump, bool, 0644);
+MODULE_PARM_DESC(probe_bar2_dump,
+		 "Dump the BAR2 scratchpad at probe checkpoints (bring-up)");
+
+static unsigned int probe_post_poll_s;
+module_param_named(probe_post_poll_s, probe_post_poll_s, uint, 0644);
+MODULE_PARM_DESC(probe_post_poll_s,
+		 "Poll the modem state for this many seconds after the secure close (bring-up)");
+
+static void ipc_imem_probe_bar2_dump(struct iosm_imem *imem, const char *tag)
+{
+	struct iosm_pcie *pcie = imem->pcie;
+	int len, n, i;
+
+	if (!probe_bar2_dump)
+		return;
+
+	len = pci_resource_len(pcie->pci, pcie->scratchpad_bar_nr);
+	n = min_t(int, len, 0x200);
+	for (i = 0; i < n; i += 16) {
+		u8 row[16];
+		int j;
+
+		for (j = 0; j < 16 && i + j < n; j++)
+			row[j] = ioread8(pcie->scratchpad + i + j);
+		dev_info(imem->dev, "probe[%s]: bar2 %#04x: %*phN\n",
+			 tag, i, j, row);
+	}
+}
+
+static void ipc_imem_probe_dump(struct iosm_imem *imem, const char *tag);
+
+static void ipc_imem_probe_post_poll(struct iosm_imem *imem, const char *tag)
+{
+	unsigned int waited = 0;
+	char ntag[40];
+
+	if (!probe_post_poll_s)
+		return;
+
+	dev_info(imem->dev, "probe: post-close poll %u s\n",
+		 probe_post_poll_s);
+	while (waited < probe_post_poll_s) {
+		msleep(1000);
+		waited++;
+		if (waited == 1 || waited == 5 || waited == 15 ||
+		    waited == 30 || waited == 60 || waited == probe_post_poll_s) {
+			snprintf(ntag, sizeof(ntag), "%s+%us", tag, waited);
+			ipc_imem_probe_dump(imem, ntag);
+			ipc_imem_probe_bar2_dump(imem, ntag);
+		}
+	}
+}
+
 static void ipc_imem_probe_dump(struct iosm_imem *imem, const char *tag)
 {
 	struct iosm_mmio *m = imem->mmio;
@@ -1712,6 +1775,7 @@ static void ipc_imem_probe_work(struct work_struct *work)
 	 */
 	dev_info(imem->dev, "probe: PSI is running, ipc state %#x\n",
 		 ipc_mmio_get_ipc_state(imem->mmio));
+	ipc_imem_probe_bar2_dump(imem, "pre");
 
 	if (iosm_probe_hbi_early && imem->hbi) {
 		ret = iosm_hbi_early_test(imem);
@@ -1850,6 +1914,7 @@ static void ipc_imem_probe_work(struct work_struct *work)
 				 treq[4] | (treq[5] << 8) | (treq[6] << 16) |
 				 ((u32)treq[7] << 24));
 		ipc_imem_probe_dump(imem, "post-ticket");
+		ipc_imem_probe_bar2_dump(imem, "post-ticket");
 
 		if (probe_dl_free)
 			ipc_imem_probe_dl_free_one(imem);
@@ -1954,6 +2019,8 @@ static void ipc_imem_probe_work(struct work_struct *work)
 					ret = -ETIMEDOUT;
 			}
 			ipc_imem_probe_dump(imem, "post-close");
+			ipc_imem_probe_bar2_dump(imem, "post-close");
+			ipc_imem_probe_post_poll(imem, "post-close");
 			if (!ret && iosm_probe_rti_boot) {
 				u8 mbuf[8];
 				u32 mn = 0;

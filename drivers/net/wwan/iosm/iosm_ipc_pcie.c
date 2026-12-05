@@ -490,6 +490,7 @@ struct sk_buff *ipc_pcie_alloc_local_skb(struct iosm_pcie *ipc_pcie,
 
 	IPC_CB(skb)->op_type = (u8)UL_DEFAULT;
 	IPC_CB(skb)->mapping = 0;
+	IPC_CB(skb)->probe_completion = false;
 
 	return skb;
 }
