@@ -393,17 +393,40 @@ static void ipc_imem_dl_pipe_process(struct iosm_imem *ipc_imem,
 		complete(&ipc_imem->dl_pend_sem);
 }
 
-/* Bring-up helper: process pending DL TDs without waiting for the CP IRQ. */
+/* Bring-up helper: process pending DL TDs without waiting for the CP IRQ.
+ * For a DL pipe the CP writes head_array; the host owns tail_array.
+ */
 void ipc_imem_probe_dl_poll(struct iosm_imem *ipc_imem)
 {
+	struct ipc_protocol_ap_shm *shm;
 	struct ipc_mem_channel *ch;
+	struct ipc_pipe *pipe;
+	u32 head, cnt;
+	bool processed = false;
+	struct sk_buff *skb;
 
-	if (!ipc_imem || !ipc_imem->ipc_devlink)
+	if (!ipc_imem || !ipc_imem->ipc_protocol || !ipc_imem->ipc_devlink)
 		return;
 	ch = ipc_imem->ipc_devlink->devlink_sio.channel;
 	if (!ch || !ch->dl_pipe.is_open)
 		return;
-	ipc_imem_dl_pipe_process(ipc_imem, &ch->dl_pipe);
+	pipe = &ch->dl_pipe;
+	shm = ipc_imem->ipc_protocol->p_ap_shm;
+	if (!shm)
+		return;
+
+	head = le32_to_cpu(shm->head_array[pipe->pipe_nr]);
+	cnt = (head + pipe->nr_of_entries - pipe->old_tail) %
+	      pipe->nr_of_entries;
+	while (cnt--) {
+		skb = ipc_protocol_dl_td_process(ipc_imem->ipc_protocol, pipe);
+		ipc_imem_dl_skb_process(ipc_imem, pipe, skb);
+	}
+	while (ipc_imem_dl_skb_alloc(ipc_imem, pipe))
+		processed = true;
+	if (processed)
+		ipc_protocol_doorbell_trigger(ipc_imem->ipc_protocol,
+					      IPC_HP_DL_PROCESS);
 }
 
 /* process open uplink pipe */
