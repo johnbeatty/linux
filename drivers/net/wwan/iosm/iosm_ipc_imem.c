@@ -1782,11 +1782,23 @@ static void ipc_imem_probe_work(struct work_struct *work)
 			}
 		}
 
-		/* u16 0x0EC1: make the PSI leave Secure mode.  Pad the TD to
-		 * the size of an enhanced command; the PSI reads two bytes.
+		/* The host consumed the hash response but may not have been
+		 * able to post a fresh DL buffer, so the normal DL doorbell
+		 * did not fire.  Kick it so the PSI can send its post-close
+		 * ack.
+		 */
+		if (imem->ipc_protocol) {
+			ipc_protocol_doorbell_trigger(imem->ipc_protocol,
+						      IPC_HP_DL_PROCESS);
+			dev_info(imem->dev, "probe: post-ticket DL doorbell\n");
+			msleep(20);
+		}
+
+		/* Bare u16 0x0EC1: make the PSI leave Secure mode.  The PSI
+		 * reads exactly two bytes here; a padded TD is not consumed.
 		 */
 		{
-			u8 close[8] = { 0xC1, 0x0E, 0, 0, 0, 0, 0, 0 };
+			u8 close[2] = { 0xC1, 0x0E };
 
 			if (iosm_probe_hbi && !imem->hbi) {
 				int hret = iosm_hbi_prepare_page(imem);
@@ -1801,6 +1813,14 @@ static void ipc_imem_probe_work(struct work_struct *work)
 							    1000);
 			dev_info(imem->dev, "probe: ticket close %d\n", ret);
 			if (ipc_imem_wait_close_consumed(imem)) {
+				if (imem->ipc_protocol) {
+					ipc_protocol_doorbell_trigger(
+						imem->ipc_protocol,
+						IPC_HP_DL_PROCESS);
+					dev_info(imem->dev,
+						 "probe: post-close DL doorbell\n");
+					msleep(20);
+				}
 				/* The PSI has consumed the close.  Now switch
 				 * the context-info address to the HBI page and
 				 * stop the IOSM handler from touching it.
