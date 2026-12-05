@@ -10,6 +10,7 @@
 #include "iosm_ipc_flash.h"
 #include "iosm_ipc_hbi.h"
 #include "iosm_ipc_imem.h"
+#include "iosm_ipc_rti.h"
 #include "iosm_ipc_port.h"
 #include "iosm_ipc_protocol.h"
 #include "iosm_ipc_trace.h"
@@ -1259,6 +1260,7 @@ void ipc_imem_cleanup(struct iosm_imem *ipc_imem)
 	ipc_imem_channel_reset(ipc_imem);
 
 	iosm_hbi_deinit(ipc_imem);
+	iosm_rti_deinit(ipc_imem);
 	ipc_protocol_deinit(ipc_imem->ipc_protocol);
 	ipc_task_deinit(ipc_imem->ipc_task);
 
@@ -1394,6 +1396,11 @@ bool iosm_probe_hbi_early;
 module_param_named(probe_hbi_early, iosm_probe_hbi_early, bool, 0644);
 MODULE_PARM_DESC(probe_hbi_early,
 		 "Install the HBI control page before PSI load and test 0xEE (bring-up)");
+
+bool iosm_probe_rti_pool;
+module_param_named(probe_rti_pool, iosm_probe_rti_pool, bool, 0644);
+MODULE_PARM_DESC(probe_rti_pool,
+		 "Use Apple's RTI control page for the post-secure EBL (bring-up)");
 
 static void ipc_imem_probe_dump(struct iosm_imem *imem, const char *tag)
 {
@@ -1735,7 +1742,9 @@ ticket_out:
 		}
 		dev_info(imem->dev, "probe: loading EBL (%zu bytes), stage %#x\n",
 			 ebl->size, ipc_mmio_get_exec_stage(imem->mmio));
-		if (iosm_probe_hbi)
+		if (iosm_probe_rti_pool)
+			ret = iosm_rti_boot_ebl(imem, ebl);
+		else if (iosm_probe_hbi)
 			ret = iosm_hbi_boot_ebl(imem, ebl);
 		else if (iosm_probe_rti_boot)
 			ret = ipc_flash_boot_ebl_ktl(imem->ipc_devlink, ebl);

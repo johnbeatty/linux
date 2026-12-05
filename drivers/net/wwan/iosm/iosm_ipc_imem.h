@@ -333,6 +333,8 @@ enum ipc_phase {
  */
 struct iosm_hbi;
 
+struct iosm_rti;
+
 struct iosm_imem {
 	struct iosm_mmio *mmio;
 	struct iosm_protocol *ipc_protocol;
@@ -349,6 +351,7 @@ struct iosm_imem {
 	struct ipc_mem_channel channels[IPC_MEM_MAX_CHANNELS];
 	struct iosm_devlink *ipc_devlink;
 	struct iosm_hbi *hbi;
+	struct iosm_rti *rti;
 	u32 ipc_status;
 	u32 nr_of_channels;
 	struct hrtimer startup_timer;
