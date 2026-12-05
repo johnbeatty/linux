@@ -394,39 +394,20 @@ static void ipc_imem_dl_pipe_process(struct iosm_imem *ipc_imem,
 }
 
 /* Bring-up helper: process pending DL TDs without waiting for the CP IRQ.
- * For a DL pipe the CP writes head_array; the host owns tail_array.
+ * The CP signals produced buffers in tail_array; head_array is the host's
+ * free-buffer producer.  Reuse the normal DL processor so the ring indices
+ * stay consistent.
  */
 void ipc_imem_probe_dl_poll(struct iosm_imem *ipc_imem)
 {
-	struct ipc_protocol_ap_shm *shm;
 	struct ipc_mem_channel *ch;
-	struct ipc_pipe *pipe;
-	u32 head, cnt;
-	bool processed = false;
-	struct sk_buff *skb;
 
 	if (!ipc_imem || !ipc_imem->ipc_protocol || !ipc_imem->ipc_devlink)
 		return;
 	ch = ipc_imem->ipc_devlink->devlink_sio.channel;
 	if (!ch || !ch->dl_pipe.is_open)
 		return;
-	pipe = &ch->dl_pipe;
-	shm = ipc_imem->ipc_protocol->p_ap_shm;
-	if (!shm)
-		return;
-
-	head = le32_to_cpu(shm->head_array[pipe->pipe_nr]);
-	cnt = (head + pipe->nr_of_entries - pipe->old_tail) %
-	      pipe->nr_of_entries;
-	while (cnt--) {
-		skb = ipc_protocol_dl_td_process(ipc_imem->ipc_protocol, pipe);
-		ipc_imem_dl_skb_process(ipc_imem, pipe, skb);
-	}
-	while (ipc_imem_dl_skb_alloc(ipc_imem, pipe))
-		processed = true;
-	if (processed)
-		ipc_protocol_doorbell_trigger(ipc_imem->ipc_protocol,
-					      IPC_HP_DL_PROCESS);
+	ipc_imem_dl_pipe_process(ipc_imem, &ch->dl_pipe);
 }
 
 /* process open uplink pipe */
@@ -1443,6 +1424,11 @@ module_param_named(probe_ktl, iosm_probe_ktl_read, bool, 0644);
 MODULE_PARM_DESC(probe_ktl_read,
 		 "Let the PSI send 0xAA00 before loading the EBL (bring-up)");
 
+static bool probe_ebl_preclose;
+module_param_named(probe_ebl_preclose, probe_ebl_preclose, bool, 0644);
+MODULE_PARM_DESC(probe_ebl_preclose,
+		 "Send the EBL start before the secure close (bring-up)");
+
 static void ipc_imem_probe_dump(struct iosm_imem *imem, const char *tag)
 {
 	struct iosm_mmio *m = imem->mmio;
@@ -1755,6 +1741,46 @@ static void ipc_imem_probe_work(struct work_struct *work)
 				 treq[4] | (treq[5] << 8) | (treq[6] << 16) |
 				 ((u32)treq[7] << 24));
 		ipc_imem_probe_dump(imem, "post-ticket");
+
+		if (probe_ebl_preclose) {
+			const struct firmware *ebl;
+
+			ret = request_firmware(&ebl, "intel/xmm7360/ebl.img",
+					       imem->dev);
+			if (ret) {
+				dev_err(imem->dev,
+					"probe: pre-close no ebl.img: %d\n",
+					ret);
+			} else {
+				dev_info(imem->dev,
+					 "probe: pre-close EBL (%zu bytes), stage %#x\n",
+					 ebl->size,
+					 ipc_mmio_get_exec_stage(imem->mmio));
+				ret = ipc_flash_boot_ebl_ktl_read(
+					imem->ipc_devlink, ebl);
+				dev_info(imem->dev,
+					 "probe: pre-close EBL ret %d stage %#x\n",
+					 ret,
+					 ipc_mmio_get_exec_stage(imem->mmio));
+				release_firmware(ebl);
+				if (!ret) {
+					u8 sbuf[128];
+					u32 sn = 0;
+					int sret;
+
+					sret = ipc_imem_sys_devlink_read(
+						imem->ipc_devlink, sbuf,
+						sizeof(sbuf), &sn);
+					dev_info(imem->dev,
+						 "probe: pre-close EBL start packet ret %d len %u: %*phN\n",
+						 sret, sn,
+						 (int)min_t(u32, sn, 128),
+						 sbuf);
+					kfree(treq);
+					return;
+				}
+			}
+		}
 
 		/* Bare u16 0x0EC1: make the PSI leave Secure mode. */
 		{
