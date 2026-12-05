@@ -1551,7 +1551,7 @@ static void ipc_imem_probe_dl_free_one(struct iosm_imem *imem)
 	struct ipc_protocol_ap_shm *shm;
 	struct ipc_mem_channel *ch;
 	struct ipc_pipe *pipe;
-	u32 p, head, tail, save;
+	u32 p, head, tail, save, save_max;
 	bool ok;
 
 	if (!imem->ipc_protocol || !imem->ipc_devlink)
@@ -1564,14 +1564,21 @@ static void ipc_imem_probe_dl_free_one(struct iosm_imem *imem)
 	p = pipe->pipe_nr;
 	head = le32_to_cpu(shm->head_array[p]);
 	tail = le32_to_cpu(shm->tail_array[p]);
+	dev_info(imem->dev,
+		 "probe: dl free queued %u/%u h%u t%u n%u\n",
+		 pipe->nr_of_queued_entries, pipe->max_nr_of_queued_entries,
+		 head, tail, pipe->nr_of_entries);
 	save = tail;
+	save_max = pipe->max_nr_of_queued_entries;
+	pipe->max_nr_of_queued_entries = pipe->nr_of_entries;
 	shm->tail_array[p] = cpu_to_le32((tail + 1) % pipe->nr_of_entries);
 	ok = ipc_imem_dl_skb_alloc(imem, pipe);
 	shm->tail_array[p] = cpu_to_le32(save);
+	pipe->max_nr_of_queued_entries = save_max;
 	dev_info(imem->dev,
-		 "probe: dl free one %d h%u->%u t%u n%u\n",
+		 "probe: dl free one %d h%u->%u t%u n%u q%u\n",
 		 ok, head, le32_to_cpu(shm->head_array[p]), save,
-		 pipe->nr_of_entries);
+		 pipe->nr_of_entries, pipe->nr_of_queued_entries);
 }
 
 static bool ipc_imem_wait_close_consumed(struct iosm_imem *imem)
