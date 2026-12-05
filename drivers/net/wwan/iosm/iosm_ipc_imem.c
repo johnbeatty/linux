@@ -398,6 +398,19 @@ static void ipc_imem_dl_pipe_process(struct iosm_imem *ipc_imem,
  * free-buffer producer.  Reuse the normal DL processor so the ring indices
  * stay consistent.
  */
+static int ipc_imem_tq_probe_dl_poll(struct iosm_imem *ipc_imem, int arg,
+				     void *msg, size_t size)
+{
+	struct ipc_mem_channel *ch;
+
+	if (!ipc_imem->ipc_devlink)
+		return 0;
+	ch = ipc_imem->ipc_devlink->devlink_sio.channel;
+	if (ch && ch->dl_pipe.is_open)
+		ipc_imem_dl_pipe_process(ipc_imem, &ch->dl_pipe);
+	return 0;
+}
+
 void ipc_imem_probe_dl_poll(struct iosm_imem *ipc_imem)
 {
 	struct ipc_mem_channel *ch;
@@ -407,7 +420,12 @@ void ipc_imem_probe_dl_poll(struct iosm_imem *ipc_imem)
 	ch = ipc_imem->ipc_devlink->devlink_sio.channel;
 	if (!ch || !ch->dl_pipe.is_open)
 		return;
-	ipc_imem_dl_pipe_process(ipc_imem, &ch->dl_pipe);
+	/* Serialize with the normal IPC tasklet: it owns the same ring
+	 * indices and skb references.
+	 */
+	if (ipc_task_queue_send_task(ipc_imem, ipc_imem_tq_probe_dl_poll, 0,
+				     NULL, 0, true) < 0)
+		ipc_imem_dl_pipe_process(ipc_imem, &ch->dl_pipe);
 }
 
 /* process open uplink pipe */

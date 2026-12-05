@@ -423,6 +423,11 @@ struct sk_buff *ipc_protocol_dl_td_process(struct iosm_protocol *ipc_protocol,
 		goto ret;
 	}
 
+	/* The payload buffer was mapped for the device; make the completed
+	 * write visible to the CPU before the stack reads it.
+	 */
+	ipc_pcie_sync_single_for_cpu(ipc_protocol->pcie, skb);
+
 	/* Set the length field in skbuf. */
 	skb_put(skb, le32_to_cpu(p_td->scs) & SIZE_MASK);
 

@@ -603,6 +603,7 @@ int ipc_imem_sys_devlink_write(struct iosm_devlink *ipc_devlink,
 	}
 
 	skb_put_data(skb, buf, count);
+	ipc_pcie_sync_single_for_device(ipc_devlink->pcie, skb);
 
 	IPC_CB(skb)->op_type = UL_USR_OP_BLOCKED;
 
@@ -614,10 +615,12 @@ int ipc_imem_sys_devlink_write(struct iosm_devlink *ipc_devlink,
 		ret = wait_for_completion_interruptible(&channel->ul_sem);
 
 		if (ret < 0) {
+			/* The tasklet may already have posted this skb.  Do not
+			 * free it here; the UL completion path owns it now.
+			 */
 			dev_err(ipc_imem->dev,
-				"ch[%d] no CP confirmation, status = %d",
+				"ch[%d] no CP confirmation, status = %d\n",
 				channel->channel_id, ret);
-			ipc_pcie_kfree_skb(ipc_devlink->pcie, skb);
 			goto out;
 		}
 	}
@@ -645,7 +648,8 @@ int ipc_imem_sys_devlink_write_nowait(struct iosm_devlink *ipc_devlink,
 		return -ENOMEM;
 
 	skb_put_data(skb, buf, count);
-	IPC_CB(skb)->op_type = UL_USR_OP_BLOCKED;
+	ipc_pcie_sync_single_for_device(ipc_devlink->pcie, skb);
+	IPC_CB(skb)->op_type = UL_DEFAULT;
 	skb_queue_tail(&channel->ul_list, skb);
 	ipc_imem_call_cdev_write(ipc_imem);
 
@@ -673,6 +677,7 @@ int ipc_imem_sys_devlink_send_cmd(struct iosm_devlink *ipc_devlink,
 		return -ENOMEM;
 
 	skb_put_data(skb, buf, count);
+	ipc_pcie_sync_single_for_device(ipc_devlink->pcie, skb);
 	IPC_CB(skb)->op_type = UL_USR_OP_BLOCKED;
 	skb_queue_tail(&channel->ul_list, skb);
 
@@ -680,7 +685,12 @@ int ipc_imem_sys_devlink_send_cmd(struct iosm_devlink *ipc_devlink,
 		ret = wait_for_completion_interruptible_timeout(
 			&channel->ul_sem, msecs_to_jiffies(timeout_ms));
 		if (ret <= 0) {
-			ipc_pcie_kfree_skb(ipc_devlink->pcie, skb);
+			/* The skb is owned by the UL ring/tasklet once queued.
+			 * Freeing it here would race a late CP completion.
+			 */
+			dev_err(ipc_devlink->dev,
+				"send timeout %d, leaving skb owned by the ring\n",
+				ret);
 			return ret ? ret : -ETIMEDOUT;
 		}
 	}
@@ -714,6 +724,7 @@ int ipc_imem_sys_devlink_send_cmd_pad(struct iosm_devlink *ipc_devlink,
 		return -ENOMEM;
 
 	skb_put_data(skb, buf, count);
+	ipc_pcie_sync_single_for_device(ipc_devlink->pcie, skb);
 	IPC_CB(skb)->op_type = UL_USR_OP_BLOCKED;
 	skb_queue_tail(&channel->ul_list, skb);
 
@@ -721,7 +732,12 @@ int ipc_imem_sys_devlink_send_cmd_pad(struct iosm_devlink *ipc_devlink,
 		ret = wait_for_completion_interruptible_timeout(
 			&channel->ul_sem, msecs_to_jiffies(timeout_ms));
 		if (ret <= 0) {
-			ipc_pcie_kfree_skb(ipc_devlink->pcie, skb);
+			/* The skb is owned by the UL ring/tasklet once queued.
+			 * Freeing it here would race a late CP completion.
+			 */
+			dev_err(ipc_devlink->dev,
+				"send timeout %d, leaving skb owned by the ring\n",
+				ret);
 			return ret ? ret : -ETIMEDOUT;
 		}
 	}
