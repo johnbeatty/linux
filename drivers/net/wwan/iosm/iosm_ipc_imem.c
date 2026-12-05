@@ -1794,11 +1794,13 @@ static void ipc_imem_probe_work(struct work_struct *work)
 			msleep(20);
 		}
 
-		/* Bare u16 0x0EC1: make the PSI leave Secure mode.  The PSI
-		 * reads exactly two bytes here; a padded TD is not consumed.
+		/* Raw close frame: u16 length 2 + the 0x0EC1 tag.  The PSI's
+		 * raw transport reads the first two bytes as the length; a
+		 * bare C1 0E is consumed as length 0x0EC1 and never reaches
+		 * the reader.
 		 */
 		{
-			u8 close[2] = { 0xC1, 0x0E };
+			u8 close[4] = { 0x02, 0x00, 0xC1, 0x0E };
 
 			if (iosm_probe_hbi && !imem->hbi) {
 				int hret = iosm_hbi_prepare_page(imem);
