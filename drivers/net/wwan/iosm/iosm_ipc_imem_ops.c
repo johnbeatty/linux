@@ -690,11 +690,13 @@ static int ipc_imem_probe_drain_ul(struct iosm_imem *ipc_imem,
 
 static int ipc_imem_sys_devlink_send_cmd_common(struct iosm_devlink *ipc_devlink,
 						 unsigned char *buf, int count,
-						 int pad,
+						 int pad, bool coherent,
 						 unsigned int timeout_ms)
 {
 	struct iosm_imem *ipc_imem = ipc_devlink->pcie->imem;
+	struct device *dev = ipc_devlink->pcie->dev;
 	struct ipc_mem_channel *channel;
+	void *coherent_buf = NULL;
 	struct sk_buff *skb;
 	dma_addr_t mapping;
 	int ret;
@@ -717,15 +719,42 @@ static int ipc_imem_sys_devlink_send_cmd_common(struct iosm_devlink *ipc_devlink
 		channel->probe_ul_stale = false;
 	}
 
-	skb = ipc_pcie_alloc_skb(ipc_devlink->pcie, count + pad, GFP_KERNEL,
-				 &mapping, DMA_TO_DEVICE, 0);
-	if (!skb) {
-		ret = -ENOMEM;
-		goto out_unlock;
-	}
+	if (coherent) {
+		/* Phase 5: the TD payload lives in uncached coherent memory.
+		 * The descriptor still publishes the real 2-byte length.
+		 */
+		coherent_buf = dma_alloc_coherent(dev, count, &mapping,
+						  GFP_KERNEL);
+		if (!coherent_buf) {
+			ret = -ENOMEM;
+			goto out_unlock;
+		}
+		memcpy(coherent_buf, buf, count);
+		wmb();
 
-	skb_put_data(skb, buf, count);
-	ipc_pcie_sync_single_for_device(ipc_devlink->pcie, skb);
+		skb = ipc_pcie_alloc_local_skb(ipc_devlink->pcie, GFP_KERNEL,
+					       count);
+		if (!skb) {
+			dma_free_coherent(dev, count, coherent_buf, mapping);
+			ret = -ENOMEM;
+			goto out_unlock;
+		}
+		skb_put_data(skb, buf, count);
+		IPC_CB(skb)->mapping = mapping;
+		IPC_CB(skb)->direction = DMA_TO_DEVICE;
+		IPC_CB(skb)->len = count;
+		IPC_CB(skb)->coherent = true;
+	} else {
+		skb = ipc_pcie_alloc_skb(ipc_devlink->pcie, count + pad,
+					 GFP_KERNEL, &mapping, DMA_TO_DEVICE,
+					 0);
+		if (!skb) {
+			ret = -ENOMEM;
+			goto out_unlock;
+		}
+		skb_put_data(skb, buf, count);
+		ipc_pcie_sync_single_for_device(ipc_devlink->pcie, skb);
+	}
 	IPC_CB(skb)->op_type = UL_USR_OP_BLOCKED;
 	IPC_CB(skb)->probe_completion = true;
 
@@ -739,6 +768,8 @@ static int ipc_imem_sys_devlink_send_cmd_common(struct iosm_devlink *ipc_devlink
 		 */
 		skb_dequeue_tail(&channel->ul_list);
 		ipc_pcie_kfree_skb(ipc_devlink->pcie, skb);
+		if (coherent_buf)
+			dma_free_coherent(dev, count, coherent_buf, mapping);
 		goto out_unlock;
 	}
 
@@ -754,9 +785,14 @@ static int ipc_imem_sys_devlink_send_cmd_common(struct iosm_devlink *ipc_devlink
 			"send timeout %d, will drain before the next send\n",
 			ret);
 		ret = ret ? ret : -ETIMEDOUT;
+		/* The coherent buffer stays owned by the queued TD; leak it
+		 * on timeout rather than free memory the device may touch.
+		 */
 		goto out_unlock;
 	}
 
+	if (coherent_buf)
+		dma_free_coherent(dev, count, coherent_buf, mapping);
 	ret = 0;
 out_unlock:
 	mutex_unlock(&channel->probe_lock);
@@ -768,7 +804,7 @@ int ipc_imem_sys_devlink_send_cmd(struct iosm_devlink *ipc_devlink,
 				  unsigned int timeout_ms)
 {
 	return ipc_imem_sys_devlink_send_cmd_common(ipc_devlink, buf, count, 0,
-						    timeout_ms);
+						    false, timeout_ms);
 }
 EXPORT_SYMBOL_GPL(ipc_imem_sys_devlink_send_cmd);
 
@@ -781,9 +817,22 @@ int ipc_imem_sys_devlink_send_cmd_pad(struct iosm_devlink *ipc_devlink,
 				      int pad, unsigned int timeout_ms)
 {
 	return ipc_imem_sys_devlink_send_cmd_common(ipc_devlink, buf, count,
-						    pad, timeout_ms);
+						    pad, false, timeout_ms);
 }
 EXPORT_SYMBOL_GPL(ipc_imem_sys_devlink_send_cmd_pad);
+
+/* Phase 5: same 2-byte payload and TD length, but the TD points at an
+ * uncached coherent buffer instead of a streaming-mapped skb.  This tests
+ * whether the CP can actually see the close payload.
+ */
+int ipc_imem_sys_devlink_send_cmd_coherent(struct iosm_devlink *ipc_devlink,
+					   unsigned char *buf, int count,
+					   unsigned int timeout_ms)
+{
+	return ipc_imem_sys_devlink_send_cmd_common(ipc_devlink, buf, count, 0,
+						    true, timeout_ms);
+}
+EXPORT_SYMBOL_GPL(ipc_imem_sys_devlink_send_cmd_coherent);
 
 int ipc_imem_sys_devlink_read(struct iosm_devlink *devlink, u8 *data,
 			      u32 bytes_to_read, u32 *bytes_read)

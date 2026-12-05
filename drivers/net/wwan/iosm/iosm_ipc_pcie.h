@@ -94,6 +94,8 @@ struct ipc_skb_cb {
 	 * cannot satisfy a later send on the shared ul_sem.
 	 */
 	bool probe_completion;
+	/* Buffer came from dma_alloc_coherent(); do not dma_unmap/sync it. */
+	bool coherent;
 };
 
 /**
