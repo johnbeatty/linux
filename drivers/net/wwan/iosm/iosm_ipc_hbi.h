@@ -104,9 +104,13 @@ struct iosm_hbi {
 	dma_addr_t cp_phys;
 	struct iosm_hbi_pipe pipe[2];
 	bool active;
+	bool rings_started;
 	bool irq_disabled;
 };
 
+int iosm_hbi_build_page(struct iosm_imem *ipc_imem, bool init_mode);
+int iosm_hbi_start_rings(struct iosm_imem *ipc_imem);
+int iosm_hbi_early_test(struct iosm_imem *ipc_imem);
 int iosm_hbi_boot_ebl(struct iosm_imem *ipc_imem,
 		      const struct firmware *ebl);
 void iosm_hbi_deinit(struct iosm_imem *ipc_imem);

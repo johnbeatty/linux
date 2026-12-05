@@ -1390,6 +1390,11 @@ module_param_named(probe_hbi, iosm_probe_hbi, bool, 0644);
 MODULE_PARM_DESC(probe_hbi,
 		 "Use the Apple/HBI control page for the post-secure EBL (bring-up)");
 
+bool iosm_probe_hbi_early;
+module_param_named(probe_hbi_early, iosm_probe_hbi_early, bool, 0644);
+MODULE_PARM_DESC(probe_hbi_early,
+		 "Install the HBI control page before PSI load and test 0xEE (bring-up)");
+
 static void ipc_imem_probe_dump(struct iosm_imem *imem, const char *tag)
 {
 	struct iosm_mmio *m = imem->mmio;
@@ -1503,6 +1508,13 @@ static void ipc_imem_probe_work(struct work_struct *work)
 
 	ipc_imem_probe_dump(imem, "pre");
 
+	if (iosm_probe_hbi_early) {
+		ret = iosm_hbi_build_page(imem, false);
+		dev_info(imem->dev, "HBI early: build page ret %d\n", ret);
+		if (ret)
+			iosm_hbi_deinit(imem);
+	}
+
 	for (i = 0; i < ARRAY_SIZE(images_normal); i++) {
 		ret = request_firmware(&psi, images[i], imem->dev);
 		if (ret) {
@@ -1533,6 +1545,15 @@ static void ipc_imem_probe_work(struct work_struct *work)
 	 */
 	dev_info(imem->dev, "probe: PSI is running, ipc state %#x\n",
 		 ipc_mmio_get_ipc_state(imem->mmio));
+
+	if (iosm_probe_hbi_early && imem->hbi) {
+		ret = iosm_hbi_early_test(imem);
+		dev_info(imem->dev, "HBI early: test ret %d\n", ret);
+		/* The PSI has read the HBI page; do not free it or fall back
+		 * to the IOSM context while the PSI may still use it.
+		 */
+		return;
+	}
 
 	for (i = 0; i < 3; i++) {
 		u8 dbuf[64];
@@ -1944,7 +1965,8 @@ struct iosm_imem *ipc_imem_init(struct iosm_pcie *pcie, unsigned int device_id,
 		set_bit(IOSM_DEVLINK_INIT, &ipc_imem->flag);
 		if (auto_flash)
 			schedule_delayed_work(&ipc_imem->auto_flash_work, 0);
-		if (probe_personalization || probe_ebl)
+		if (probe_personalization || probe_ebl ||
+		    iosm_probe_hbi_early)
 			schedule_delayed_work(&ipc_imem->probe_work, 0);
 	}
 	return ipc_imem;

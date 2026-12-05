@@ -271,7 +271,7 @@ static void iosm_hbi_free_pipe(struct iosm_imem *ipc_imem, u32 ring)
 	pipe->pages_phys = NULL;
 }
 
-static int iosm_hbi_build(struct iosm_imem *ipc_imem)
+int iosm_hbi_build_page(struct iosm_imem *ipc_imem, bool init_mode)
 {
 	struct iosm_pcie *pcie = ipc_imem->pcie;
 	struct device *dev = &pcie->pci->dev;
@@ -322,6 +322,13 @@ static int iosm_hbi_build(struct iosm_imem *ipc_imem)
 	iowrite32(upper_32_bits(hbi->cp_phys),
 		  pcie->scratchpad + IOSM_HBI_BAR2_CONTROLH);
 
+	if (!init_mode) {
+		dev_info(ipc_imem->dev,
+			 "HBI early: page %pad installed without mode handshake\n",
+			 &hbi->cp_phys);
+		return 0;
+	}
+
 	iowrite32(1, pcie->ipc_regs + IOSM_HBI_BAR0_MODE);
 	ret = iosm_hbi_wait_mode_nonzero(pcie, IOSM_HBI_TIMEOUT_MS);
 	if (ret) {
@@ -351,32 +358,6 @@ static int iosm_hbi_build(struct iosm_imem *ipc_imem)
 		 ioread32(pcie->scratchpad + IOSM_HBI_BAR2_MODE),
 		 hbi->cp->status.code);
 
-	/* Open the two boot TD rings.  A timeout here is not fatal for the
-	 * first test: the PSI personality may already have them configured.
-	 */
-	ret = iosm_hbi_cmd(ipc_imem, IOSM_HBI_CMD_OPEN, 0,
-			   IOSM_HBI_TD_RING_SIZE, hbi->pipe[0].tds_phys, 0x60);
-	dev_info(ipc_imem->dev, "HBI: open ring 0 ret %d\n", ret);
-	if (!ret)
-		ret = iosm_hbi_cmd(ipc_imem, IOSM_HBI_CMD_OPEN, 1,
-				   IOSM_HBI_TD_RING_SIZE,
-				   hbi->pipe[1].tds_phys, 0x60);
-	dev_info(ipc_imem->dev, "HBI: open ring 1 ret %d\n", ret);
-
-	ret = iosm_hbi_cmd(ipc_imem, IOSM_HBI_CMD_WAKEUP, 0, 1, 0, 0);
-	dev_info(ipc_imem->dev, "HBI: wakeup ret %d\n", ret);
-
-	/* Prime the downlink ring with empty buffers.  Keep one slot free,
-	 * exactly like the public driver's td_ring_read loop.
-	 */
-	{
-		int i;
-
-		for (i = 0; i < IOSM_HBI_TD_RING_SIZE - 1; i++)
-			iosm_hbi_td_post(ipc_imem, 1);
-	}
-
-	hbi->active = true;
 	return 0;
 
 err_pipe1:
@@ -391,6 +372,81 @@ err_hbi:
 	kfree(hbi);
 	ipc_imem->hbi = NULL;
 	return ret;
+}
+
+int iosm_hbi_start_rings(struct iosm_imem *ipc_imem)
+{
+	struct iosm_hbi *hbi = ipc_imem->hbi;
+	int ret0, ret1;
+
+	if (!hbi || !hbi->cp)
+		return -ENODEV;
+	if (hbi->rings_started)
+		return 0;
+
+	/* Open the two boot TD rings.  A timeout here is not fatal for the
+	 * early test: the caller logs it and falls back to the IOSM path.
+	 */
+	ret0 = iosm_hbi_cmd(ipc_imem, IOSM_HBI_CMD_OPEN, 0,
+			    IOSM_HBI_TD_RING_SIZE,
+			    hbi->pipe[0].tds_phys, 0x60);
+	dev_info(ipc_imem->dev, "HBI: open ring 0 ret %d\n", ret0);
+
+	ret1 = 0;
+	if (!ret0) {
+		ret1 = iosm_hbi_cmd(ipc_imem, IOSM_HBI_CMD_OPEN, 1,
+				    IOSM_HBI_TD_RING_SIZE,
+				    hbi->pipe[1].tds_phys, 0x60);
+		dev_info(ipc_imem->dev, "HBI: open ring 1 ret %d\n", ret1);
+	}
+
+	if (!ret0 && !ret1) {
+		int i;
+
+		/* Wakeup is advisory; the TD rings are already usable. */
+		dev_info(ipc_imem->dev, "HBI: wakeup ret %d\n",
+			 iosm_hbi_cmd(ipc_imem, IOSM_HBI_CMD_WAKEUP, 0, 1,
+				      0, 0));
+
+		/* Prime the downlink ring, keeping one slot free. */
+		for (i = 0; i < IOSM_HBI_TD_RING_SIZE - 1; i++)
+			iosm_hbi_td_post(ipc_imem, 1);
+
+		hbi->rings_started = true;
+		hbi->active = true;
+	}
+
+	return ret0 ? ret0 : ret1;
+}
+
+int iosm_hbi_early_test(struct iosm_imem *ipc_imem)
+{
+	u8 cmd[8] = { 0x00, 0x00, 0x00, 0x00, 0xEE, 0x00, 0xEE, 0x00 };
+	u8 rsp[128];
+	int ret, n;
+
+	dev_info(ipc_imem->dev,
+		 "HBI early: page status %#x bar2 mode %#x\n",
+		 ipc_imem->hbi->cp->status.code,
+		 ioread32(ipc_imem->pcie->scratchpad + IOSM_HBI_BAR2_MODE));
+
+	ret = iosm_hbi_start_rings(ipc_imem);
+	dev_info(ipc_imem->dev, "HBI early: start rings ret %d\n", ret);
+	if (ret)
+		return ret;
+
+	ret = iosm_hbi_td_send(ipc_imem, 0, cmd, sizeof(cmd));
+	if (ret < 0)
+		return ret;
+
+	n = iosm_hbi_td_recv(ipc_imem, 1, rsp, sizeof(rsp), 1500);
+	dev_info(ipc_imem->dev, "HBI early: 0xEE response len %d: %*phN\n",
+		 n, n > 0 ? n : 0, rsp);
+	if (n >= 0x48 && rsp[0] == 0xC1 && rsp[1] == 0x0E)
+		dev_info(ipc_imem->dev,
+			 "HBI early: serial %*phN nonce %*phN\n",
+			 12, rsp + 0x08, 20, rsp + 0x14);
+	return n < 0 ? n : 0;
 }
 
 int iosm_hbi_boot_ebl(struct iosm_imem *ipc_imem,
@@ -412,13 +468,21 @@ int iosm_hbi_boot_ebl(struct iosm_imem *ipc_imem,
 			disable_irq(ipc_imem->pcie->pci->irq);
 			irq_disabled = true;
 		}
-		ret = iosm_hbi_build(ipc_imem);
+		ret = iosm_hbi_build_page(ipc_imem, true);
 		if (ret) {
 			if (irq_disabled)
 				enable_irq(ipc_imem->pcie->pci->irq);
 			return ret;
 		}
 		ipc_imem->hbi->irq_disabled = irq_disabled;
+	}
+
+	if (!ipc_imem->hbi->rings_started) {
+		ret = iosm_hbi_start_rings(ipc_imem);
+		if (ret) {
+			dev_err(ipc_imem->dev, "HBI: boot rings not started\n");
+			return ret;
+		}
 	}
 
 	ret = iosm_hbi_td_send(ipc_imem, 0, cmd, sizeof(cmd));
@@ -496,8 +560,7 @@ void iosm_hbi_deinit(struct iosm_imem *ipc_imem)
 	if (!hbi)
 		return;
 
-	if (hbi->active)
-		iosm_hbi_free_pipe(ipc_imem, 1);
+	iosm_hbi_free_pipe(ipc_imem, 1);
 	iosm_hbi_free_pipe(ipc_imem, 0);
 
 	iosm_hbi_restore_context(ipc_imem);
