@@ -845,6 +845,46 @@ int ipc_flash_boot_ebl_ktl(struct iosm_devlink *ipc_devlink,
 	return 0;
 }
 
+static int ipc_flash_ktl_start(struct iosm_devlink *ipc_devlink)
+{
+	struct iosm_imem *imem = ipc_devlink->pcie->imem;
+	struct iosm_rpsi_cmd cmd;
+	static u8 ack[65536];
+	u32 bytes_read = 0;
+	int ret;
+	u32 k;
+
+	cmd.param.dword = 0;
+	cmd.cmd = cpu_to_le16(rpsi_cmd_code_ebl);
+	cmd.crc = cpu_to_le16(rpsi_cmd_code_ebl);
+	ret = ipc_imem_sys_devlink_write_nowait(ipc_devlink, (u8 *)&cmd,
+						 sizeof(cmd));
+	dev_info(ipc_devlink->dev, "EBL/KTL: start cmd %#x ret %d\n",
+		 rpsi_cmd_code_ebl, ret);
+	if (ret)
+		return ret;
+	msleep(50);
+
+	for (k = 0; k < 3; k++) {
+		ipc_imem_probe_dl_poll(imem);
+		memset(ack, 0, 8);
+		bytes_read = 0;
+		ret = ipc_imem_sys_devlink_read(ipc_devlink, ack, sizeof(ack),
+						&bytes_read);
+		dev_info(ipc_devlink->dev,
+			 "EBL/KTL: PSI start %u ret %d len %u ack %*phN\n",
+			 k, ret, bytes_read,
+			 (int)min_t(u32, bytes_read, 8), ack);
+		if (ret) {
+			msleep(100);
+			continue;
+		}
+		if (bytes_read >= 2 && (ack[0] | (ack[1] << 8)) == 0xAA00)
+			return 0;
+	}
+	return -EIO;
+}
+
 /*
  * PSI-driven EBL load.  The ICE16 PSI's logic_ebl_loader sends 0xAA00
  * first, then expects the 4-byte image length, replies 0xCCCC, receives
@@ -868,41 +908,24 @@ int ipc_flash_boot_ebl_ktl_read(struct iosm_devlink *ipc_devlink,
 		return -EINVAL;
 
 	/* Ask the PSI to enter its EBL loader; it answers with 0xAA00. */
-	{
-		struct iosm_rpsi_cmd cmd;
+	ret = ipc_flash_ktl_start(ipc_devlink);
+	if (ret && iosm_probe_ebl_reopen) {
+		struct iosm_imem *imem = ipc_devlink->pcie->imem;
+		struct ipc_mem_channel *ch = ipc_devlink->devlink_sio.channel;
 
-		cmd.param.dword = 0;
-		cmd.cmd = cpu_to_le16(rpsi_cmd_code_ebl);
-		cmd.crc = cpu_to_le16(rpsi_cmd_code_ebl);
-		ret = ipc_imem_sys_devlink_write_nowait(ipc_devlink,
-							(u8 *)&cmd,
-							sizeof(cmd));
 		dev_info(ipc_devlink->dev,
-			 "EBL/KTL: start cmd %#x ret %d\n",
-			 rpsi_cmd_code_ebl, ret);
-		if (ret)
-			return ret;
-		msleep(50);
-	}
-
-	for (k = 0; k < 3; k++) {
-		ipc_imem_probe_dl_poll(ipc_devlink->pcie->imem);
-		memset(ack, 0, 8);
-		bytes_read = 0;
-		ret = ipc_imem_sys_devlink_read(ipc_devlink, ack, sizeof(ack),
-						&bytes_read);
-		dev_info(ipc_devlink->dev,
-			 "EBL/KTL: PSI start %u ret %d len %u ack %*phN\n",
-			 k, ret, bytes_read,
-			 (int)min_t(u32, bytes_read, 8), ack);
-		if (ret) {
-			msleep(100);
-			continue;
+			 "EBL/KTL: closing and reopening the boot pipes\n");
+		ipc_imem_pipe_close(imem, &ch->ul_pipe);
+		ipc_imem_pipe_close(imem, &ch->dl_pipe);
+		if (ipc_imem_channel_open(imem, ch->channel_id,
+					  IPC_HP_CDEV_OPEN)) {
+			ret = ipc_flash_ktl_start(ipc_devlink);
+			if (ret)
+				dev_err(ipc_devlink->dev,
+					"EBL/KTL: no 0xAA00 after reopen\n");
 		}
-		if (bytes_read >= 2 && (ack[0] | (ack[1] << 8)) == 0xAA00)
-			break;
 	}
-	if (ret || bytes_read < 2 || (ack[0] | (ack[1] << 8)) != 0xAA00) {
+	if (ret) {
 		dev_err(ipc_devlink->dev, "EBL/KTL: no PSI 0xAA00 start\n");
 		return -EIO;
 	}
