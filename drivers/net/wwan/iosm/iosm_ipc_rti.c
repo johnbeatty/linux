@@ -114,15 +114,13 @@ static void rti_doorbell(struct iosm_pcie *pcie, struct iosm_rti *rti,
 	iowrite32(value, pcie->ipc_regs + IOSM_HBI_BAR0_DOORBELL);
 }
 
-static int rti_wait_mode(struct iosm_pcie *pcie, u32 want, bool nonzero,
+static int rti_wait_mode(struct iosm_pcie *pcie, u32 want,
 			 unsigned int timeout_ms)
 {
 	unsigned int waited = 0;
 
 	while (waited < timeout_ms) {
-		u32 mode = ioread32(pcie->scratchpad + IOSM_HBI_BAR2_MODE);
-
-		if (nonzero ? mode != 0 : mode == want)
+		if (ioread32(pcie->scratchpad + IOSM_HBI_BAR2_MODE) == want)
 			return 0;
 		msleep(RTI_POLL_MS);
 		waited += RTI_POLL_MS;
@@ -235,23 +233,22 @@ static int rti_build_page(struct iosm_imem *ipc_imem)
 	iowrite32(upper_32_bits(page + RTI_CP_DESC),
 		  pcie->scratchpad + IOSM_HBI_BAR2_CONTROLH);
 
-	iowrite32(1, pcie->ipc_regs + IOSM_HBI_BAR0_MODE);
-	if (rti_wait_mode(pcie, 0, true, 100))
-		dev_warn(ipc_imem->dev, "RTI: mode 1 not acknowledged\n");
-
-	iowrite32(lower_32_bits(rti->buf_phys),
-		  pcie->scratchpad + IOSM_HBI_BAR2_WIN_BASE);
-	iowrite32(upper_32_bits(rti->buf_phys),
-		  pcie->scratchpad + IOSM_HBI_BAR2_WIN_BASE + 4);
-	iowrite32(lower_32_bits(rti->buf_phys + RTI_BUF_SIZE - 1),
-		  pcie->scratchpad + IOSM_HBI_BAR2_WIN_END);
-	iowrite32(upper_32_bits(rti->buf_phys + RTI_BUF_SIZE - 1),
-		  pcie->scratchpad + IOSM_HBI_BAR2_WIN_END + 4);
+	/* Full AP window: zero means "do not check" on the modem side, as in
+	 * ipc_mmio_config().  Restricting it to this buffer makes the CP
+	 * reject the descriptor's IOVAs.
+	 */
+	iowrite32(0, pcie->scratchpad + IOSM_HBI_BAR2_WIN_BASE);
+	iowrite32(0, pcie->scratchpad + IOSM_HBI_BAR2_WIN_BASE + 4);
+	iowrite32(0, pcie->scratchpad + IOSM_HBI_BAR2_WIN_END);
+	iowrite32(0, pcie->scratchpad + IOSM_HBI_BAR2_WIN_END + 4);
 	iowrite32(0, pcie->scratchpad + IOSM_HBI_BAR2_WIN_END + 8);
 	iowrite32(0, pcie->scratchpad + IOSM_HBI_BAR2_WIN_END + 12);
 
+	/* Apple's RTI start writes state 2 directly; the mode-1 handshake is
+	 * the Intel HBI protocol and is not used here.
+	 */
 	iowrite32(2, pcie->ipc_regs + IOSM_HBI_BAR0_MODE);
-	if (rti_wait_mode(pcie, 2, false, RTI_TIMEOUT_MS))
+	if (rti_wait_mode(pcie, 2, RTI_TIMEOUT_MS))
 		dev_warn(ipc_imem->dev, "RTI: mode 2 timeout (BAR2 %#x)\n",
 			 ioread32(pcie->scratchpad + IOSM_HBI_BAR2_MODE));
 
