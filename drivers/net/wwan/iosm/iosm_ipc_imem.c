@@ -1444,6 +1444,11 @@ module_param_named(probe_close_delay_ms, probe_close_delay_ms, uint, 0644);
 MODULE_PARM_DESC(probe_close_delay_ms,
 		 "Delay the secure close by this many milliseconds (bring-up)");
 
+static bool probe_dl_free;
+module_param_named(probe_dl_free, probe_dl_free, bool, 0644);
+MODULE_PARM_DESC(probe_dl_free,
+		 "Post one extra DL buffer after the ticket (bring-up)");
+
 static void ipc_imem_probe_dump(struct iosm_imem *imem, const char *tag)
 {
 	struct iosm_mmio *m = imem->mmio;
@@ -1533,6 +1538,40 @@ static void ipc_imem_probe_dump(struct iosm_imem *imem, const char *tag)
 				 le32_to_cpu(shm->tail_array[ch->dl_pipe.pipe_nr]));
 		}
 	}
+}
+
+/* Bring-up helper: the flash DL ring is left at head + 1 == tail after
+ * the ticket hash reply, so the normal allocator refuses to post the buffer
+ * the CP is waiting on.  Temporarily move tail one slot to let the normal
+ * allocator post exactly one buffer, then restore it.  The CP sees head
+ * advance and can complete the 680-byte hash send.
+ */
+static void ipc_imem_probe_dl_free_one(struct iosm_imem *imem)
+{
+	struct ipc_protocol_ap_shm *shm;
+	struct ipc_mem_channel *ch;
+	struct ipc_pipe *pipe;
+	u32 p, head, tail, save;
+	bool ok;
+
+	if (!imem->ipc_protocol || !imem->ipc_devlink)
+		return;
+	shm = imem->ipc_protocol->p_ap_shm;
+	ch = imem->ipc_devlink->devlink_sio.channel;
+	if (!shm || !ch || !ch->dl_pipe.is_open)
+		return;
+	pipe = &ch->dl_pipe;
+	p = pipe->pipe_nr;
+	head = le32_to_cpu(shm->head_array[p]);
+	tail = le32_to_cpu(shm->tail_array[p]);
+	save = tail;
+	shm->tail_array[p] = cpu_to_le32((tail + 1) % pipe->nr_of_entries);
+	ok = ipc_imem_dl_skb_alloc(imem, pipe);
+	shm->tail_array[p] = cpu_to_le32(save);
+	dev_info(imem->dev,
+		 "probe: dl free one %d h%u->%u t%u n%u\n",
+		 ok, head, le32_to_cpu(shm->head_array[p]), save,
+		 pipe->nr_of_entries);
 }
 
 static bool ipc_imem_wait_close_consumed(struct iosm_imem *imem)
@@ -1756,6 +1795,9 @@ static void ipc_imem_probe_work(struct work_struct *work)
 				 treq[4] | (treq[5] << 8) | (treq[6] << 16) |
 				 ((u32)treq[7] << 24));
 		ipc_imem_probe_dump(imem, "post-ticket");
+
+		if (probe_dl_free)
+			ipc_imem_probe_dl_free_one(imem);
 
 		if (probe_ebl_preclose) {
 			const struct firmware *ebl;
