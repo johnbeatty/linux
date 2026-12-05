@@ -299,8 +299,7 @@ static int ipc_pcie_probe(struct pci_dev *pci,
 	 * (dart_limits.ice16).  Keep its coherent allocations inside that
 	 * window; the generic Intel path keeps the full 64-bit mask.
 	 */
-	if (pci->dev.of_node &&
-	    of_property_read_bool(pci->dev.of_node, "sart-virtual-base")) {
+	if (of_machine_is_compatible("apple,t8010")) {
 		ret = dma_set_mask(ipc_pcie->dev, DMA_BIT_MASK(24));
 		if (!ret)
 			ret = dma_set_coherent_mask(ipc_pcie->dev,
