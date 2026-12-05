@@ -1402,6 +1402,11 @@ module_param_named(probe_rti_pool, iosm_probe_rti_pool, bool, 0644);
 MODULE_PARM_DESC(probe_rti_pool,
 		 "Use Apple's RTI control page for the post-secure EBL (bring-up)");
 
+bool iosm_probe_ktl_read;
+module_param_named(probe_ktl, iosm_probe_ktl_read, bool, 0644);
+MODULE_PARM_DESC(probe_ktl_read,
+		 "Let the PSI send 0xAA00 before loading the EBL (bring-up)");
+
 static void ipc_imem_probe_dump(struct iosm_imem *imem, const char *tag)
 {
 	struct iosm_mmio *m = imem->mmio;
@@ -1799,7 +1804,10 @@ ticket_out:
 		}
 		dev_info(imem->dev, "probe: loading EBL (%zu bytes), stage %#x\n",
 			 ebl->size, ipc_mmio_get_exec_stage(imem->mmio));
-		if (iosm_probe_rti_pool)
+		if (iosm_probe_ktl_read)
+			ret = ipc_flash_boot_ebl_ktl_read(imem->ipc_devlink,
+							  ebl);
+		else if (iosm_probe_rti_pool)
 			ret = iosm_rti_boot_ebl(imem, ebl);
 		else if (iosm_probe_hbi)
 			ret = iosm_hbi_boot_ebl(imem, ebl);

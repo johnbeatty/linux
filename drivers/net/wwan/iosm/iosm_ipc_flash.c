@@ -844,3 +844,87 @@ int ipc_flash_boot_ebl_ktl(struct iosm_devlink *ipc_devlink,
 
 	return 0;
 }
+
+/*
+ * PSI-driven EBL load.  The ICE16 PSI's logic_ebl_loader sends 0xAA00
+ * first, then expects the 4-byte image length, replies 0xCCCC, receives
+ * the image plus its XOR byte, and finally returns the 0xA5 download
+ * acknowledgement.  There is no host start command.
+ */
+int ipc_flash_boot_ebl_ktl_read(struct iosm_devlink *ipc_devlink,
+				const struct firmware *fw)
+{
+	u32 ebl_size = fw->size - IOSM_DEVLINK_HDR_SIZE;
+	const u8 *image = fw->data + IOSM_DEVLINK_HDR_SIZE;
+	u32 bytes_read, len_le;
+	u8 ack[8], chk = 0;
+	int ret;
+	u32 k;
+
+	if (ipc_mmio_get_exec_stage(ipc_devlink->pcie->imem->mmio) !=
+				    IPC_MEM_EXEC_STAGE_PSI)
+		return -EINVAL;
+
+	for (k = 0; k < 8; k++) {
+		memset(ack, 0, sizeof(ack));
+		bytes_read = 0;
+		ret = ipc_imem_sys_devlink_read(ipc_devlink, ack, sizeof(ack),
+						&bytes_read);
+		dev_info(ipc_devlink->dev,
+			 "EBL/KTL: PSI start %u ret %d len %u ack %*phN\n",
+			 k, ret, bytes_read,
+			 (int)min_t(u32, bytes_read, 8), ack);
+		if (ret)
+			break;
+		if (bytes_read >= 2 && ack[0] == 0xAA && ack[1] == 0x00)
+			break;
+	}
+	if (ret || bytes_read < 2 || ack[0] != 0xAA || ack[1] != 0x00) {
+		dev_err(ipc_devlink->dev, "EBL/KTL: no PSI 0xAA00 start\n");
+		return -EIO;
+	}
+
+	len_le = cpu_to_le32(ebl_size);
+	ret = ipc_imem_sys_devlink_write_nowait(ipc_devlink, (u8 *)&len_le,
+						sizeof(len_le));
+	if (ret)
+		return ret;
+
+	memset(ack, 0, sizeof(ack));
+	bytes_read = 0;
+	ret = ipc_imem_sys_devlink_read(ipc_devlink, ack, sizeof(ack),
+					&bytes_read);
+	dev_info(ipc_devlink->dev,
+		 "EBL/KTL: length %u ret %d len %u ack %*phN\n", ebl_size,
+		 ret, bytes_read, (int)min_t(u32, bytes_read, 8), ack);
+	if (ret || bytes_read != 2 || (ack[0] | (ack[1] << 8)) != 0xCCCC) {
+		dev_err(ipc_devlink->dev, "EBL/KTL: no 0xCCCC length ack\n");
+		return -EIO;
+	}
+
+	ret = ipc_imem_sys_devlink_write_nowait(ipc_devlink, (u8 *)image,
+						ebl_size);
+	if (ret)
+		return ret;
+	for (k = 0; k < ebl_size; k++)
+		chk ^= image[k];
+	ret = ipc_imem_sys_devlink_write_nowait(ipc_devlink, &chk, 1);
+	if (ret)
+		return ret;
+	dev_info(ipc_devlink->dev, "EBL/KTL: image %u bytes, xor %#x\n",
+		 ebl_size, chk);
+
+	memset(ack, 0, sizeof(ack));
+	bytes_read = 0;
+	ret = ipc_imem_sys_devlink_read(ipc_devlink, ack, sizeof(ack),
+					&bytes_read);
+	dev_info(ipc_devlink->dev,
+		 "EBL/KTL: download ret %d len %u ack %*phN\n", ret,
+		 bytes_read, (int)min_t(u32, bytes_read, 8), ack);
+	if (ret || bytes_read != 2 || ack[1] != 0xA5) {
+		dev_err(ipc_devlink->dev, "EBL/KTL: bad download ack\n");
+		return -EIO;
+	}
+
+	return 0;
+}
