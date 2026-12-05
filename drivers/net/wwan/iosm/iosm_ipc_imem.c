@@ -1454,6 +1454,11 @@ module_param_named(probe_dl_free, probe_dl_free, bool, 0644);
 MODULE_PARM_DESC(probe_dl_free,
 		 "Post one extra DL buffer after the ticket (bring-up)");
 
+static bool probe_td_dump;
+module_param_named(probe_td_dump, probe_td_dump, bool, 0644);
+MODULE_PARM_DESC(probe_td_dump,
+		 "Dump the last DL/UL TD SCS in probe dumps (bring-up)");
+
 static void ipc_imem_probe_dump(struct iosm_imem *imem, const char *tag)
 {
 	struct iosm_mmio *m = imem->mmio;
@@ -1514,6 +1519,21 @@ static void ipc_imem_probe_dump(struct iosm_imem *imem, const char *tag)
 			 ch->ul_pipe.old_tail, ch->ul_pipe.nr_of_entries,
 			 ch->dl_pipe.pipe_nr, ch->dl_pipe.old_head,
 			 ch->dl_pipe.old_tail, ch->dl_pipe.nr_of_entries);
+		if (probe_td_dump && ch->ul_pipe.tdr_start &&
+		    ch->dl_pipe.tdr_start) {
+			u32 dn = ch->dl_pipe.nr_of_entries;
+			u32 un = ch->ul_pipe.nr_of_entries;
+			u32 di = (ch->dl_pipe.old_tail + dn - 1) % dn;
+			u32 ui = (ch->ul_pipe.old_tail + un - 1) % un;
+			u32 ds = le32_to_cpu(ch->dl_pipe.tdr_start[di].scs);
+			u32 us = le32_to_cpu(ch->ul_pipe.tdr_start[ui].scs);
+
+			dev_info(imem->dev,
+				 "probe[%s]: td dl[%u] %#x len %u st %u | ul[%u] %#x len %u st %u\n",
+				 tag, di, ds, ds & SIZE_MASK,
+				 ds >> COMPLETION_STATUS, ui, us,
+				 us & SIZE_MASK, us >> COMPLETION_STATUS);
+		}
 	}
 	if (imem->ipc_protocol && imem->ipc_protocol->p_ap_shm) {
 		struct ipc_protocol_ap_shm *shm =
