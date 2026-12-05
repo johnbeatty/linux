@@ -1782,7 +1782,8 @@ ticket_out:
 			ipc_pm_trigger(&imem->ipc_protocol->pm,
 				       IPC_PM_UNIT_IRQ, true);
 		ipc_imem_probe_dump(imem, "pre-ebl");
-		msleep(iosm_probe_rti_boot || iosm_probe_hbi ? 1000 : 200);
+		msleep(iosm_probe_hbi ? 50 :
+		       (iosm_probe_rti_boot ? 1000 : 200));
 		ret = request_firmware(&ebl, "intel/xmm7360/ebl.img", imem->dev);
 		if (ret) {
 			dev_err(imem->dev, "probe: no ebl.img: %d\n", ret);
