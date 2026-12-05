@@ -1821,6 +1821,24 @@ static void ipc_imem_probe_work(struct work_struct *work)
 						 "probe: post-close DL doorbell\n");
 					msleep(20);
 				}
+				/* The command loop receives one 8-byte mode packet
+				 * before it reads the next command.  Send the
+				 * enhanced-mode word so 0x02 is not eaten as that
+				 * packet.
+				 */
+				{
+					u8 mode_ack[8] = { 0x00, 0x00, 0x00,
+							   0x00, 0x01, 0xDD,
+							   0x01, 0xDD };
+					int mret;
+
+					mret = ipc_imem_sys_devlink_send_cmd(
+						imem->ipc_devlink, mode_ack,
+						sizeof(mode_ack), 1000);
+					dev_info(imem->dev,
+						 "probe: post-close mode ack %d\n",
+						 mret);
+				}
 				/* The PSI has consumed the close.  Now switch
 				 * the context-info address to the HBI page and
 				 * stop the IOSM handler from touching it.
