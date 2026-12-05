@@ -1725,6 +1725,23 @@ static void ipc_imem_probe_work(struct work_struct *work)
 		if (ret)
 			goto ticket_out;
 
+		/* Queue the close immediately behind the ticket.  The PSI's
+		 * ticket parser reads one raw message; bffc7f24 then reads
+		 * the next one.  Sending the close early avoids the race
+		 * where the two-byte reader is not yet armed after the hash
+		 * reply.
+		 */
+		{
+			u8 early_close[2] = { 0xC1, 0x0E };
+			int cret;
+
+			cret = ipc_imem_sys_devlink_write_nowait(
+				imem->ipc_devlink, early_close,
+				sizeof(early_close));
+			dev_info(imem->dev,
+				 "probe: early close queued %d\n", cret);
+		}
+
 		for (i = 0; i < 3; i++) {
 			ret = ipc_imem_sys_devlink_read(imem->ipc_devlink, treq,
 							4096, &tn);
@@ -1791,32 +1808,11 @@ static void ipc_imem_probe_work(struct work_struct *work)
 			ipc_protocol_doorbell_trigger(imem->ipc_protocol,
 						      IPC_HP_DL_PROCESS);
 			dev_info(imem->dev, "probe: post-ticket DL doorbell\n");
-			/* Let the PSI finish the hash send and arm the
-			 * two-byte close reader before the close arrives.
-			 */
-			msleep(500);
+			msleep(20);
 		}
 
-		/* Raw close frame: u16 length 2 + the 0x0EC1 tag.  The PSI's
-		 * raw transport reads the first two bytes as the length; a
-		 * bare C1 0E is consumed as length 0x0EC1 and never reaches
-		 * the reader.
-		 */
 		{
-			u8 close[4] = { 0x02, 0x00, 0xC1, 0x0E };
-
-			if (iosm_probe_hbi && !imem->hbi) {
-				int hret = iosm_hbi_prepare_page(imem);
-
-				dev_info(imem->dev,
-					 "HBI: pre-close page prepare ret %d\n",
-					 hret);
-			}
-			ret = ipc_imem_sys_devlink_send_cmd(imem->ipc_devlink,
-							    close,
-							    sizeof(close),
-							    1000);
-			dev_info(imem->dev, "probe: ticket close %d\n", ret);
+			dev_info(imem->dev, "probe: waiting for early close\n");
 			if (ipc_imem_wait_close_consumed(imem)) {
 				if (imem->ipc_protocol) {
 					ipc_protocol_doorbell_trigger(
