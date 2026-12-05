@@ -305,9 +305,6 @@ static int ipc_pcie_probe(struct pci_dev *pci,
 		if (!ret)
 			ret = dma_set_coherent_mask(ipc_pcie->dev,
 						    DMA_BIT_MASK(24));
-		dev_info(ipc_pcie->dev,
-			 "Apple baseband DMA mask: 24 bits (16 MiB DART window), ret %d\n",
-			 ret);
 	} else {
 		ret = dma_set_mask(ipc_pcie->dev, DMA_BIT_MASK(64));
 	}
