@@ -1434,6 +1434,11 @@ module_param_named(probe_dl4, iosm_probe_dl4, bool, 0644);
 MODULE_PARM_DESC(iosm_probe_dl4,
 		 "Open the flash DL ring with four entries (bring-up)");
 
+static bool probe_close2;
+module_param_named(probe_close2, probe_close2, bool, 0644);
+MODULE_PARM_DESC(probe_close2,
+		 "Send a second secure close after the first is consumed (bring-up)");
+
 static void ipc_imem_probe_dump(struct iosm_imem *imem, const char *tag)
 {
 	struct iosm_mmio *m = imem->mmio;
@@ -1814,6 +1819,17 @@ static void ipc_imem_probe_work(struct work_struct *work)
 						 "HBI: close consumed despite ret %d\n",
 						 ret);
 					ret = 0;
+				}
+				if (probe_close2) {
+					u8 close2[2] = { 0xC1, 0x0E };
+					int cret2;
+
+					cret2 = ipc_imem_sys_devlink_send_cmd(
+						imem->ipc_devlink, close2,
+						sizeof(close2), 1000);
+					dev_info(imem->dev,
+						 "probe: second close %d\n",
+						 cret2);
 				}
 				msleep(50);
 			} else {
