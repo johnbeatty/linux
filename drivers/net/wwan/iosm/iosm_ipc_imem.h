@@ -403,6 +403,7 @@ struct iosm_imem *ipc_imem_init(struct iosm_pcie *pcie, unsigned int device_id,
  * @ipc_imem:	Pointer to imem data-struct
  * @sleep:	Set PM Variable to sleep/active
  */
+void ipc_imem_probe_dl_poll(struct iosm_imem *ipc_imem);
 void ipc_imem_pm_s2idle_sleep(struct iosm_imem *ipc_imem, bool sleep);
 
 /**

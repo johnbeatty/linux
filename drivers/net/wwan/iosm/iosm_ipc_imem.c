@@ -393,6 +393,19 @@ static void ipc_imem_dl_pipe_process(struct iosm_imem *ipc_imem,
 		complete(&ipc_imem->dl_pend_sem);
 }
 
+/* Bring-up helper: process pending DL TDs without waiting for the CP IRQ. */
+void ipc_imem_probe_dl_poll(struct iosm_imem *ipc_imem)
+{
+	struct ipc_mem_channel *ch;
+
+	if (!ipc_imem || !ipc_imem->ipc_devlink)
+		return;
+	ch = ipc_imem->ipc_devlink->devlink_sio.channel;
+	if (!ch || !ch->dl_pipe.is_open)
+		return;
+	ipc_imem_dl_pipe_process(ipc_imem, &ch->dl_pipe);
+}
+
 /* process open uplink pipe */
 static void ipc_imem_ul_pipe_process(struct iosm_imem *ipc_imem,
 				     struct ipc_pipe *pipe)

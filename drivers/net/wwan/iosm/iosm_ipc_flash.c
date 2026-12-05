@@ -751,7 +751,7 @@ int ipc_flash_boot_ebl_ktl(struct iosm_devlink *ipc_devlink,
 	u32 ebl_size = fw->size - IOSM_DEVLINK_HDR_SIZE;
 	const u8 *image = fw->data + IOSM_DEVLINK_HDR_SIZE;
 	u32 bytes_read, len_le;
-	u8 ack[8], chk = 0;
+	u8 ack[64], chk = 0;
 	int ret;
 	u32 k;
 
@@ -857,7 +857,7 @@ int ipc_flash_boot_ebl_ktl_read(struct iosm_devlink *ipc_devlink,
 	u32 ebl_size = fw->size - IOSM_DEVLINK_HDR_SIZE;
 	const u8 *image = fw->data + IOSM_DEVLINK_HDR_SIZE;
 	u32 bytes_read, len_le;
-	u8 ack[8], chk = 0;
+	u8 ack[64], chk = 0;
 	int ret;
 	u32 k;
 
@@ -866,6 +866,7 @@ int ipc_flash_boot_ebl_ktl_read(struct iosm_devlink *ipc_devlink,
 		return -EINVAL;
 
 	for (k = 0; k < 8; k++) {
+		ipc_imem_probe_dl_poll(ipc_devlink->pcie->imem);
 		memset(ack, 0, sizeof(ack));
 		bytes_read = 0;
 		ret = ipc_imem_sys_devlink_read(ipc_devlink, ack, sizeof(ack),
