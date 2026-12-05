@@ -1439,6 +1439,11 @@ module_param_named(probe_close2, probe_close2, bool, 0644);
 MODULE_PARM_DESC(probe_close2,
 		 "Send a second secure close after the first is consumed (bring-up)");
 
+static unsigned int probe_close_delay_ms;
+module_param_named(probe_close_delay_ms, probe_close_delay_ms, uint, 0644);
+MODULE_PARM_DESC(probe_close_delay_ms,
+		 "Delay the secure close by this many milliseconds (bring-up)");
+
 static void ipc_imem_probe_dump(struct iosm_imem *imem, const char *tag)
 {
 	struct iosm_mmio *m = imem->mmio;
@@ -1795,6 +1800,13 @@ static void ipc_imem_probe_work(struct work_struct *work)
 		/* Bare u16 0x0EC1: make the PSI leave Secure mode. */
 		{
 			u8 close[2] = { 0xC1, 0x0E };
+
+			if (probe_close_delay_ms) {
+				dev_info(imem->dev,
+					 "probe: close delay %u ms\n",
+					 probe_close_delay_ms);
+				msleep(probe_close_delay_ms);
+			}
 
 			ret = ipc_imem_sys_devlink_send_cmd(imem->ipc_devlink,
 							    close,
