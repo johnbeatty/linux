@@ -463,10 +463,16 @@ static void ipc_imem_ul_pipe_process(struct iosm_imem *ipc_imem,
 		 * different waiter.
 		 */
 		if (IPC_CB(skb)->op_type == UL_USR_OP_BLOCKED) {
-			if (IPC_CB(skb)->probe_completion)
+			if (IPC_CB(skb)->probe_completion) {
 				complete(&channel->probe_ul_sem);
-			else
+				/* Release the drain only after the completion is
+				 * visible; the next send may then reinit safely.
+				 */
+				smp_store_release(&channel->probe_ul_pending,
+						  false);
+			} else {
 				complete(&channel->ul_sem);
+			}
 		}
 
 		/* Free the skbuf element. */
@@ -1169,6 +1175,7 @@ void ipc_imem_channel_init(struct iosm_imem *ipc_imem, enum ipc_ctype ctype,
 	init_completion(&channel->ul_sem);
 	mutex_init(&channel->probe_lock);
 	init_completion(&channel->probe_ul_sem);
+	channel->probe_ul_pending = false;
 }
 
 void ipc_imem_channel_update(struct iosm_imem *ipc_imem, int id,

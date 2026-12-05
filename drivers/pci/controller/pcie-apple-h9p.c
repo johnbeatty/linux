@@ -1002,6 +1002,13 @@ struct apple_h9p_pcie {
 	u32 manual_dart_sid[H9P_MAX_PORTS];
 	struct gpio_desc *perst[H9P_MAX_PORTS];
 	struct gpio_desc *clkreq[H9P_MAX_PORTS];
+	/* T8010 baseband rail controls, acquired once and retained. */
+	struct gpio_desc *bb_exton;
+	struct gpio_desc *bb_ldo;
+	struct gpio_desc *bb_on;
+	struct gpio_desc *bb_sdn;
+	struct gpio_desc *bb_rst;
+	bool bb_gpios_requested;
 	struct apple_h9p_port_irq port_irq[H9P_MAX_PORTS];
 	u8 phy_lane[H9P_MAX_PORTS];
 	u8 max_link_speed[H9P_MAX_PORTS];
@@ -2505,18 +2512,42 @@ static void apple_t8010_baseband_power_on(struct apple_h9p_pcie *pcie)
 	struct gpio_desc *exton, *ldo, *on, *sdn, *rst;
 	int i;
 
-	exton = gpiod_get_optional(pcie->dev, "baseband-exton", GPIOD_OUT_LOW);
-	ldo = gpiod_get_optional(pcie->dev, "baseband-ldo", GPIOD_OUT_LOW);
-	on = gpiod_get_optional(pcie->dev, "baseband-on", GPIOD_OUT_LOW);
-	sdn = gpiod_get_optional(pcie->dev, "baseband-sw-sdn", GPIOD_OUT_LOW);
-	rst = gpiod_get_optional(pcie->dev, "baseband-rst", GPIOD_OUT_LOW);
-	if (IS_ERR(exton) || IS_ERR(ldo) || IS_ERR(on) || IS_ERR(sdn) ||
-	    IS_ERR(rst)) {
-		dev_info(pcie->dev,
-			 "baseband power unavailable: %pe %pe %pe %pe %pe\n",
-			 exton, ldo, on, sdn, rst);
-		return;
+	/* Request once and retain for the controller lifetime.  Re-requesting
+	 * on a port retry or resume fails with -EBUSY and silently skips the
+	 * whole power sequence.
+	 */
+	if (!pcie->bb_gpios_requested) {
+		pcie->bb_exton = devm_gpiod_get_optional(pcie->dev,
+							 "baseband-exton",
+							 GPIOD_OUT_LOW);
+		pcie->bb_ldo = devm_gpiod_get_optional(pcie->dev,
+						       "baseband-ldo",
+						       GPIOD_OUT_LOW);
+		pcie->bb_on = devm_gpiod_get_optional(pcie->dev,
+						      "baseband-on",
+						      GPIOD_OUT_LOW);
+		pcie->bb_sdn = devm_gpiod_get_optional(pcie->dev,
+						       "baseband-sw-sdn",
+						       GPIOD_OUT_LOW);
+		pcie->bb_rst = devm_gpiod_get_optional(pcie->dev,
+						       "baseband-rst",
+						       GPIOD_OUT_LOW);
+		if (IS_ERR(pcie->bb_exton) || IS_ERR(pcie->bb_ldo) ||
+		    IS_ERR(pcie->bb_on) || IS_ERR(pcie->bb_sdn) ||
+		    IS_ERR(pcie->bb_rst)) {
+			dev_info(pcie->dev,
+				 "baseband power unavailable: %pe %pe %pe %pe %pe\n",
+				 pcie->bb_exton, pcie->bb_ldo, pcie->bb_on,
+				 pcie->bb_sdn, pcie->bb_rst);
+			return;
+		}
+		pcie->bb_gpios_requested = true;
 	}
+	exton = pcie->bb_exton;
+	ldo = pcie->bb_ldo;
+	on = pcie->bb_on;
+	sdn = pcie->bb_sdn;
+	rst = pcie->bb_rst;
 	if (!ldo || !on) {
 		dev_info(pcie->dev, "baseband power: no enable lines in the tree\n");
 		return;

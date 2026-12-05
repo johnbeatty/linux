@@ -678,6 +678,7 @@ static int ipc_imem_probe_drain_ul(struct iosm_imem *ipc_imem,
 	do {
 		if (!skb_queue_len(&channel->ul_list) &&
 		    !channel->ul_pipe.nr_of_queued_entries &&
+		    !smp_load_acquire(&channel->probe_ul_pending) &&
 		    le32_to_cpu(shm->tail_array[p]) ==
 			    le32_to_cpu(shm->head_array[p]))
 			return 0;
@@ -770,18 +771,20 @@ static int ipc_imem_sys_devlink_send_cmd_common(struct iosm_devlink *ipc_devlink
 	IPC_CB(skb)->probe_completion = true;
 
 	reinit_completion(&channel->probe_ul_sem);
+	smp_store_release(&channel->probe_ul_pending, true);
 	skb_queue_tail(&channel->ul_list, skb);
 
 	ret = ipc_imem_call_cdev_write(ipc_imem);
 	if (ret) {
-		/* The tasklet queue was full, so the skb never left
-		 * ul_list; remove it and free it here.
+		/* The task queue can reject the wakeup after the tasklet
+		 * has already moved this skb into the transfer ring.  The
+		 * tail element is not necessarily ours, and the skb may be
+		 * owned by the ring, so never dequeue/free it here.  Mark
+		 * the channel stale and let the next drain retire it.
 		 */
-		skb_dequeue_tail(&channel->ul_list);
-		ipc_pcie_kfree_skb(ipc_devlink->pcie, skb);
-		if (coherent_buf)
-			dma_free_coherent(dev, count + (zero_extend ? pad : 0),
-					  coherent_buf, mapping);
+		channel->probe_ul_stale = true;
+		dev_err(ipc_devlink->dev,
+			"probe send not queued (%d), will drain\n", ret);
 		goto out_unlock;
 	}
 

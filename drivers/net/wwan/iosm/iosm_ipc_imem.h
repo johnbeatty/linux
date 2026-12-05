@@ -252,6 +252,11 @@ struct ipc_mem_channel {
 	struct mutex probe_lock;
 	struct completion probe_ul_sem;
 	bool probe_ul_stale;
+	/* Set before a probe skb is queued; cleared by the UL loop only
+	 * after it has signalled probe_ul_sem.  The drain waits for this
+	 * to clear so reinit_completion() cannot discard a late wakeup.
+	 */
+	bool probe_ul_pending;
 };
 
 /**
