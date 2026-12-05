@@ -1493,7 +1493,7 @@ static void ipc_imem_probe_dump(struct iosm_imem *imem, const char *tag)
 	}
 }
 
-static void ipc_imem_wait_close_consumed(struct iosm_imem *imem)
+static bool ipc_imem_wait_close_consumed(struct iosm_imem *imem)
 {
 	struct ipc_protocol_ap_shm *shm;
 	struct ipc_mem_channel *ch;
@@ -1501,19 +1501,20 @@ static void ipc_imem_wait_close_consumed(struct iosm_imem *imem)
 	int p, i;
 
 	if (!imem->ipc_protocol || !imem->ipc_devlink)
-		return;
+		return false;
 	shm = imem->ipc_protocol->p_ap_shm;
 	ch = imem->ipc_devlink->devlink_sio.channel;
 	if (!shm || !ch)
-		return;
+		return false;
 
 	p = ch->ul_pipe.pipe_nr;
 	head = le32_to_cpu(shm->head_array[p]);
 	for (i = 0; i < 100; i++) {
 		if (le32_to_cpu(shm->tail_array[p]) == head)
-			break;
+			return true;
 		usleep_range(500, 1000);
 	}
+	return le32_to_cpu(shm->tail_array[p]) == head;
 }
 
 static void ipc_imem_probe_work(struct work_struct *work)
@@ -1719,18 +1720,8 @@ static void ipc_imem_probe_work(struct work_struct *work)
 			u8 close[2] = { 0xC1, 0x0E };
 
 			if (iosm_probe_hbi && !imem->hbi) {
-				bool irq_off = false;
-				int hret;
+				int hret = iosm_hbi_prepare_page(imem);
 
-				if (imem->pcie->pci->irq > 0) {
-					disable_irq(imem->pcie->pci->irq);
-					irq_off = true;
-				}
-				hret = iosm_hbi_prepare_page(imem);
-				if (!hret && imem->hbi)
-					imem->hbi->irq_disabled = irq_off;
-				else if (irq_off)
-					enable_irq(imem->pcie->pci->irq);
 				dev_info(imem->dev,
 					 "HBI: pre-close page prepare ret %d\n",
 					 hret);
@@ -1740,15 +1731,32 @@ static void ipc_imem_probe_work(struct work_struct *work)
 							    sizeof(close),
 							    1000);
 			dev_info(imem->dev, "probe: ticket close %d\n", ret);
-			if (!ret) {
-				/* The PSI must consume the close before the
-				 * context-info address is switched to the HBI
-				 * page, or it stops servicing channel 7.
+			if (ipc_imem_wait_close_consumed(imem)) {
+				/* The PSI has consumed the close.  Now switch
+				 * the context-info address to the HBI page and
+				 * stop the IOSM handler from touching it.
 				 */
-				ipc_imem_wait_close_consumed(imem);
-				if (iosm_probe_hbi && imem->hbi)
+				if (iosm_probe_hbi && imem->hbi) {
+					if (!imem->hbi->irq_disabled &&
+					    imem->pcie->pci->irq > 0) {
+						disable_irq(imem->pcie->pci->irq);
+						imem->hbi->irq_disabled = true;
+					}
 					iosm_hbi_install_page(imem);
+				}
+				if (ret) {
+					dev_info(imem->dev,
+						 "HBI: close consumed despite ret %d\n",
+						 ret);
+					ret = 0;
+				}
 				msleep(50);
+			} else {
+				dev_err(imem->dev,
+					"probe: close not consumed (ret %d)\n",
+					ret);
+				if (!ret)
+					ret = -ETIMEDOUT;
 			}
 			ipc_imem_probe_dump(imem, "post-close");
 			if (!ret && iosm_probe_rti_boot) {
@@ -1778,7 +1786,7 @@ ticket_out:
 		/* The CP may drop to a low-power state once the secure
 		 * exchange is done; wake it before the EBL handshake.
 		 */
-		if (probe_ticket && imem->ipc_protocol)
+		if (probe_ticket && imem->ipc_protocol && !iosm_probe_hbi)
 			ipc_pm_trigger(&imem->ipc_protocol->pm,
 				       IPC_PM_UNIT_IRQ, true);
 		ipc_imem_probe_dump(imem, "pre-ebl");
