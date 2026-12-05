@@ -6,7 +6,6 @@
 #include <linux/acpi.h>
 #include <linux/bitfield.h>
 #include <linux/module.h>
-#include <linux/of.h>
 #include <linux/suspend.h>
 #include <net/rtnetlink.h>
 
@@ -295,19 +294,7 @@ static int ipc_pcie_probe(struct pci_dev *pci,
 		goto pci_enable_fail;
 	}
 
-	/* The iPhone baseband sits behind a 16 MiB Apple DART window
-	 * (dart_limits.ice16).  Keep its coherent allocations inside that
-	 * window; the generic Intel path keeps the full 64-bit mask.
-	 */
-	if (pci->dev.of_node &&
-	    of_property_read_bool(pci->dev.of_node, "sart-virtual-base")) {
-		ret = dma_set_mask(ipc_pcie->dev, DMA_BIT_MASK(24));
-		if (!ret)
-			ret = dma_set_coherent_mask(ipc_pcie->dev,
-						    DMA_BIT_MASK(24));
-	} else {
-		ret = dma_set_mask(ipc_pcie->dev, DMA_BIT_MASK(64));
-	}
+	ret = dma_set_mask(ipc_pcie->dev, DMA_BIT_MASK(64));
 	if (ret) {
 		dev_err(ipc_pcie->dev, "Could not set PCI DMA mask: %d", ret);
 		goto set_mask_fail;
