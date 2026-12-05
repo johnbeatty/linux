@@ -28,6 +28,7 @@
 #define IPC_MEM_RTI_BOOT_TDS 128
 
 extern bool iosm_probe_rti_boot;
+extern bool iosm_probe_dl4;
 
 /* Accumulation backoff usec */
 #define IRQ_ACC_BACKOFF_OFF 0
@@ -103,6 +104,15 @@ int ipc_chnl_cfg_get(struct ipc_chnl_cfg *chnl_cfg, int index)
 		pr_info("iosm: RTI boot rings %u/%u on pipes %u/%u\n",
 			chnl_cfg->ul_nr_of_entries, chnl_cfg->dl_nr_of_entries,
 			chnl_cfg->ul_pipe, chnl_cfg->dl_pipe);
+	}
+
+	/* Give the flash channel one spare DL buffer so the host can
+	 * reclaim the hash-response buffer and complete the PSI's send.
+	 */
+	if (iosm_probe_dl4 && chnl_cfg->id == IPC_MEM_CTRL_CHL_ID_7) {
+		chnl_cfg->dl_nr_of_entries = 4;
+		pr_info("iosm: probe DL ring 4 on pipe %u\n",
+			chnl_cfg->dl_pipe);
 	}
 
 	return 0;

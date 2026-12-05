@@ -1429,6 +1429,11 @@ module_param_named(probe_ebl_preclose, probe_ebl_preclose, bool, 0644);
 MODULE_PARM_DESC(probe_ebl_preclose,
 		 "Send the EBL start before the secure close (bring-up)");
 
+bool iosm_probe_dl4;
+module_param_named(probe_dl4, iosm_probe_dl4, bool, 0644);
+MODULE_PARM_DESC(iosm_probe_dl4,
+		 "Open the flash DL ring with four entries (bring-up)");
+
 static void ipc_imem_probe_dump(struct iosm_imem *imem, const char *tag)
 {
 	struct iosm_mmio *m = imem->mmio;
