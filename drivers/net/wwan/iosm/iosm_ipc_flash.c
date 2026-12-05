@@ -866,6 +866,24 @@ int ipc_flash_boot_ebl_ktl_read(struct iosm_devlink *ipc_devlink,
 				    IPC_MEM_EXEC_STAGE_PSI)
 		return -EINVAL;
 
+	/* Ask the PSI to enter its EBL loader; it answers with 0xAA00. */
+	{
+		struct iosm_rpsi_cmd cmd;
+
+		cmd.param.dword = 0;
+		cmd.cmd = cpu_to_le16(rpsi_cmd_code_ebl);
+		cmd.crc = cpu_to_le16(rpsi_cmd_code_ebl);
+		ret = ipc_imem_sys_devlink_write_nowait(ipc_devlink,
+							(u8 *)&cmd,
+							sizeof(cmd));
+		dev_info(ipc_devlink->dev,
+			 "EBL/KTL: start cmd %#x ret %d\n",
+			 rpsi_cmd_code_ebl, ret);
+		if (ret)
+			return ret;
+		msleep(50);
+	}
+
 	for (k = 0; k < 8; k++) {
 		ipc_imem_probe_dl_poll(ipc_devlink->pcie->imem);
 		memset(ack, 0, 8);
