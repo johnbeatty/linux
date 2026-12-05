@@ -19,6 +19,11 @@
 #define IOSM_HBI_TIMEOUT_MS		1000
 #define IOSM_HBI_POLL_MS		10
 
+static bool hbi_window_page;
+module_param_named(probe_hbi_window_page, hbi_window_page, bool, 0644);
+MODULE_PARM_DESC(probe_hbi_window_page,
+		 "Set the BAR2 window to the HBI page range instead of 0 (bring-up)");
+
 static void iosm_hbi_restore_context(struct iosm_imem *ipc_imem)
 {
 	struct iosm_protocol *proto = ipc_imem->ipc_protocol;
@@ -338,10 +343,24 @@ int iosm_hbi_build_page(struct iosm_imem *ipc_imem, bool init_mode)
 		goto err_pipe1;
 	}
 
-	iowrite32(0, pcie->scratchpad + IOSM_HBI_BAR2_WIN_BASE);
-	iowrite32(0, pcie->scratchpad + IOSM_HBI_BAR2_WIN_BASE + 4);
-	iowrite32(0, pcie->scratchpad + IOSM_HBI_BAR2_WIN_END);
-	iowrite32(0, pcie->scratchpad + IOSM_HBI_BAR2_WIN_END + 4);
+	if (hbi_window_page) {
+		u64 base = hbi->cp_phys;
+		u64 end = hbi->cp_phys + sizeof(*hbi->cp) - 1;
+
+		iowrite32(lower_32_bits(base),
+			  pcie->scratchpad + IOSM_HBI_BAR2_WIN_BASE);
+		iowrite32(upper_32_bits(base),
+			  pcie->scratchpad + IOSM_HBI_BAR2_WIN_BASE + 4);
+		iowrite32(lower_32_bits(end),
+			  pcie->scratchpad + IOSM_HBI_BAR2_WIN_END);
+		iowrite32(upper_32_bits(end),
+			  pcie->scratchpad + IOSM_HBI_BAR2_WIN_END + 4);
+	} else {
+		iowrite32(0, pcie->scratchpad + IOSM_HBI_BAR2_WIN_BASE);
+		iowrite32(0, pcie->scratchpad + IOSM_HBI_BAR2_WIN_BASE + 4);
+		iowrite32(0, pcie->scratchpad + IOSM_HBI_BAR2_WIN_END);
+		iowrite32(0, pcie->scratchpad + IOSM_HBI_BAR2_WIN_END + 4);
+	}
 
 	iowrite32(2, pcie->ipc_regs + IOSM_HBI_BAR0_MODE);
 	ret = iosm_hbi_wait_mode(pcie, 2, IOSM_HBI_TIMEOUT_MS);
