@@ -1444,6 +1444,11 @@ module_param_named(probe_close_delay_ms, probe_close_delay_ms, uint, 0644);
 MODULE_PARM_DESC(probe_close_delay_ms,
 		 "Delay the secure close by this many milliseconds (bring-up)");
 
+static bool probe_ipc_init;
+module_param_named(probe_ipc_init, probe_ipc_init, bool, 0644);
+MODULE_PARM_DESC(probe_ipc_init,
+		 "Run the IPC INIT->RUNNING handshake after the secure close (bring-up)");
+
 static bool probe_dl_free;
 module_param_named(probe_dl_free, probe_dl_free, bool, 0644);
 MODULE_PARM_DESC(probe_dl_free,
@@ -1931,6 +1936,27 @@ ticket_out:
 		if (probe_ticket && imem->ipc_protocol && !iosm_probe_hbi)
 			ipc_pm_trigger(&imem->ipc_protocol->pm,
 				       IPC_PM_UNIT_IRQ, true);
+
+		/* The probe already ran the INIT->RUNNING handshake once,
+		 * from ipc_imem_config() before the PSI transfer, and the
+		 * status register still reads RUNNING after the close.  A
+		 * re-init is a bring-up test for the case where the secure
+		 * close wedged the CP's IPC task without changing the
+		 * status.  If the CP accepts INIT it may reset its message
+		 * ring and pipes; the host protocol state is not reset, so
+		 * the first run keeps the existing channel and a later
+		 * variant adds probe_ebl_reopen.
+		 */
+		if (probe_ipc_init && imem->ipc_protocol && imem->ipc_devlink) {
+			dev_info(imem->dev,
+				 "probe: post-close IPC init pre-state %#x\n",
+				 ipc_mmio_get_ipc_state(imem->mmio));
+			ipc_imem_ipc_init_check(imem);
+			dev_info(imem->dev,
+				 "probe: post-close IPC init -> state %#x\n",
+				 ipc_mmio_get_ipc_state(imem->mmio));
+		}
+
 		ipc_imem_probe_dump(imem, "pre-ebl");
 		msleep(iosm_probe_hbi ? 50 :
 		       (iosm_probe_rti_boot ? 1000 : 200));
