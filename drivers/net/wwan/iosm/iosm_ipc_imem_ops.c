@@ -689,6 +689,47 @@ int ipc_imem_sys_devlink_send_cmd(struct iosm_devlink *ipc_devlink,
 }
 EXPORT_SYMBOL_GPL(ipc_imem_sys_devlink_send_cmd);
 
+/* Bring-up variant: allocate a larger DMA buffer but keep skb->len (and
+ * therefore the UL TD SCS length) at the real payload size.  This tests
+ * whether a 2-byte close is too short for the CP's receive path.
+ */
+int ipc_imem_sys_devlink_send_cmd_pad(struct iosm_devlink *ipc_devlink,
+				      unsigned char *buf, int count,
+				      int pad, unsigned int timeout_ms)
+{
+	struct iosm_imem *ipc_imem = ipc_devlink->pcie->imem;
+	struct ipc_mem_channel *channel;
+	struct sk_buff *skb;
+	dma_addr_t mapping;
+	int ret;
+
+	if (ipc_imem->phase == IPC_P_ROM)
+		return -EAGAIN;
+
+	channel = ipc_imem->ipc_devlink->devlink_sio.channel;
+
+	skb = ipc_pcie_alloc_skb(ipc_devlink->pcie, count + pad, GFP_KERNEL,
+				 &mapping, DMA_TO_DEVICE, 0);
+	if (!skb)
+		return -ENOMEM;
+
+	skb_put_data(skb, buf, count);
+	IPC_CB(skb)->op_type = UL_USR_OP_BLOCKED;
+	skb_queue_tail(&channel->ul_list, skb);
+
+	if (!ipc_imem_call_cdev_write(ipc_imem)) {
+		ret = wait_for_completion_interruptible_timeout(
+			&channel->ul_sem, msecs_to_jiffies(timeout_ms));
+		if (ret <= 0) {
+			ipc_pcie_kfree_skb(ipc_devlink->pcie, skb);
+			return ret ? ret : -ETIMEDOUT;
+		}
+	}
+
+	return 0;
+}
+EXPORT_SYMBOL_GPL(ipc_imem_sys_devlink_send_cmd_pad);
+
 int ipc_imem_sys_devlink_read(struct iosm_devlink *devlink, u8 *data,
 			      u32 bytes_to_read, u32 *bytes_read)
 {

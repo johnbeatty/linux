@@ -1444,6 +1444,11 @@ module_param_named(probe_close_delay_ms, probe_close_delay_ms, uint, 0644);
 MODULE_PARM_DESC(probe_close_delay_ms,
 		 "Delay the secure close by this many milliseconds (bring-up)");
 
+static bool probe_close_pad;
+module_param_named(probe_close_pad, probe_close_pad, bool, 0644);
+MODULE_PARM_DESC(probe_close_pad,
+		 "Send the close with SCS length 2 in an 8-byte DMA buffer (bring-up)");
+
 static bool probe_ipc_init;
 module_param_named(probe_ipc_init, probe_ipc_init, bool, 0644);
 MODULE_PARM_DESC(probe_ipc_init,
@@ -1882,11 +1887,16 @@ static void ipc_imem_probe_work(struct work_struct *work)
 				msleep(probe_close_delay_ms);
 			}
 
-			ret = ipc_imem_sys_devlink_send_cmd(imem->ipc_devlink,
-							    close,
-							    sizeof(close),
-							    1000);
-			dev_info(imem->dev, "probe: ticket close %d\n", ret);
+			if (probe_close_pad)
+				ret = ipc_imem_sys_devlink_send_cmd_pad(
+					imem->ipc_devlink, close, sizeof(close), 6,
+					1000);
+			else
+				ret = ipc_imem_sys_devlink_send_cmd(
+					imem->ipc_devlink, close, sizeof(close),
+					1000);
+			dev_info(imem->dev, "probe: ticket close %d%s\n", ret,
+				 probe_close_pad ? " (pad 8/scs 2)" : "");
 			if (ipc_imem_wait_close_consumed(imem)) {
 				/* The PSI has consumed the close.  Now switch
 				 * the context-info address to the HBI page and

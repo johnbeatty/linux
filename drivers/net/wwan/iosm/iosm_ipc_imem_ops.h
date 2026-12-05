@@ -144,6 +144,9 @@ int ipc_imem_sys_devlink_read(struct iosm_devlink *ipc_devlink, u8 *data,
 int ipc_imem_sys_devlink_send_cmd(struct iosm_devlink *ipc_devlink,
 				  unsigned char *buf, int count,
 				  unsigned int timeout_ms);
+int ipc_imem_sys_devlink_send_cmd_pad(struct iosm_devlink *ipc_devlink,
+				      unsigned char *buf, int count,
+				      int pad, unsigned int timeout_ms);
 
 int ipc_imem_sys_devlink_write(struct iosm_devlink *ipc_devlink,
 			       unsigned char *buf, int count);
