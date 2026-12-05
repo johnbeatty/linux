@@ -1791,7 +1791,10 @@ static void ipc_imem_probe_work(struct work_struct *work)
 			ipc_protocol_doorbell_trigger(imem->ipc_protocol,
 						      IPC_HP_DL_PROCESS);
 			dev_info(imem->dev, "probe: post-ticket DL doorbell\n");
-			msleep(20);
+			/* Let the PSI finish the hash send and arm the
+			 * two-byte close reader before the close arrives.
+			 */
+			msleep(500);
 		}
 
 		/* Raw close frame: u16 length 2 + the 0x0EC1 tag.  The PSI's
@@ -1821,7 +1824,7 @@ static void ipc_imem_probe_work(struct work_struct *work)
 						IPC_HP_DL_PROCESS);
 					dev_info(imem->dev,
 						 "probe: post-close DL doorbell\n");
-					msleep(20);
+					msleep(100);
 				}
 				/* The command loop receives one 8-byte mode packet
 				 * before it reads the next command.  Send the
