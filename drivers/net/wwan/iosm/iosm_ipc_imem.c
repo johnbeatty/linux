@@ -1521,6 +1521,21 @@ static void ipc_imem_probe_bar2_dump(struct iosm_imem *imem, const char *tag)
 	}
 }
 
+static void ipc_imem_probe_shm_dump(struct iosm_imem *imem, const char *tag)
+{
+	struct ipc_protocol_ap_shm *shm;
+	int i;
+
+	if (!probe_bar2_dump || !imem->ipc_protocol)
+		return;
+	shm = imem->ipc_protocol->p_ap_shm;
+	if (!shm)
+		return;
+	for (i = 0; i < 0x100; i += 16)
+		dev_info(imem->dev, "probe[%s]: shm %#04x: %*phN\n",
+			 tag, i, 16, (u8 *)shm + i);
+}
+
 static void ipc_imem_probe_dump(struct iosm_imem *imem, const char *tag);
 
 static void ipc_imem_probe_post_poll(struct iosm_imem *imem, const char *tag)
@@ -1541,6 +1556,7 @@ static void ipc_imem_probe_post_poll(struct iosm_imem *imem, const char *tag)
 			snprintf(ntag, sizeof(ntag), "%s+%us", tag, waited);
 			ipc_imem_probe_dump(imem, ntag);
 			ipc_imem_probe_bar2_dump(imem, ntag);
+			ipc_imem_probe_shm_dump(imem, ntag);
 		}
 	}
 }
@@ -1776,6 +1792,7 @@ static void ipc_imem_probe_work(struct work_struct *work)
 	dev_info(imem->dev, "probe: PSI is running, ipc state %#x\n",
 		 ipc_mmio_get_ipc_state(imem->mmio));
 	ipc_imem_probe_bar2_dump(imem, "pre");
+	ipc_imem_probe_shm_dump(imem, "pre");
 
 	if (iosm_probe_hbi_early && imem->hbi) {
 		ret = iosm_hbi_early_test(imem);
@@ -1915,6 +1932,7 @@ static void ipc_imem_probe_work(struct work_struct *work)
 				 ((u32)treq[7] << 24));
 		ipc_imem_probe_dump(imem, "post-ticket");
 		ipc_imem_probe_bar2_dump(imem, "post-ticket");
+		ipc_imem_probe_shm_dump(imem, "post-ticket");
 
 		if (probe_dl_free)
 			ipc_imem_probe_dl_free_one(imem);
@@ -2020,6 +2038,7 @@ static void ipc_imem_probe_work(struct work_struct *work)
 			}
 			ipc_imem_probe_dump(imem, "post-close");
 			ipc_imem_probe_bar2_dump(imem, "post-close");
+			ipc_imem_probe_shm_dump(imem, "post-close");
 			ipc_imem_probe_post_poll(imem, "post-close");
 			if (!ret && iosm_probe_rti_boot) {
 				u8 mbuf[8];
