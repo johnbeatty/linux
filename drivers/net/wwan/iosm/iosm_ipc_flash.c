@@ -857,7 +857,8 @@ int ipc_flash_boot_ebl_ktl_read(struct iosm_devlink *ipc_devlink,
 	u32 ebl_size = fw->size - IOSM_DEVLINK_HDR_SIZE;
 	const u8 *image = fw->data + IOSM_DEVLINK_HDR_SIZE;
 	u32 bytes_read, len_le;
-	u8 ack[64], chk = 0;
+	static u8 ack[65536];
+	u8 chk = 0;
 	int ret;
 	u32 k;
 
@@ -867,7 +868,7 @@ int ipc_flash_boot_ebl_ktl_read(struct iosm_devlink *ipc_devlink,
 
 	for (k = 0; k < 8; k++) {
 		ipc_imem_probe_dl_poll(ipc_devlink->pcie->imem);
-		memset(ack, 0, sizeof(ack));
+		memset(ack, 0, 8);
 		bytes_read = 0;
 		ret = ipc_imem_sys_devlink_read(ipc_devlink, ack, sizeof(ack),
 						&bytes_read);
@@ -898,7 +899,7 @@ int ipc_flash_boot_ebl_ktl_read(struct iosm_devlink *ipc_devlink,
 	dev_info(ipc_devlink->dev,
 		 "EBL/KTL: length %u ret %d len %u ack %*phN\n", ebl_size,
 		 ret, bytes_read, (int)min_t(u32, bytes_read, 8), ack);
-	if (ret || bytes_read != 2 || (ack[0] | (ack[1] << 8)) != 0xCCCC) {
+	if (ret || bytes_read < 2 || ack[0] != 0xCC || ack[1] != 0xCC) {
 		dev_err(ipc_devlink->dev, "EBL/KTL: no 0xCCCC length ack\n");
 		return -EIO;
 	}
@@ -922,7 +923,7 @@ int ipc_flash_boot_ebl_ktl_read(struct iosm_devlink *ipc_devlink,
 	dev_info(ipc_devlink->dev,
 		 "EBL/KTL: download ret %d len %u ack %*phN\n", ret,
 		 bytes_read, (int)min_t(u32, bytes_read, 8), ack);
-	if (ret || bytes_read != 2 || ack[1] != 0xA5) {
+	if (ret || bytes_read < 2 || ack[1] != 0xA5) {
 		dev_err(ipc_devlink->dev, "EBL/KTL: bad download ack\n");
 		return -EIO;
 	}
