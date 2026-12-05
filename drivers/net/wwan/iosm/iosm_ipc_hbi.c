@@ -276,70 +276,104 @@ static void iosm_hbi_free_pipe(struct iosm_imem *ipc_imem, u32 ring)
 	pipe->pages_phys = NULL;
 }
 
-int iosm_hbi_build_page(struct iosm_imem *ipc_imem, bool init_mode)
+int iosm_hbi_prepare_page(struct iosm_imem *ipc_imem)
 {
 	struct iosm_pcie *pcie = ipc_imem->pcie;
 	struct device *dev = &pcie->pci->dev;
 	struct iosm_hbi *hbi = ipc_imem->hbi;
-	bool fresh = false;
 	int ret;
 
 	BUILD_BUG_ON(sizeof(struct iosm_hbi_cmd_entry) != 24);
 	BUILD_BUG_ON(sizeof(struct iosm_hbi_td_entry) != 16);
 	BUILD_BUG_ON(offsetof(struct iosm_hbi_control_page, c_ring) != 208);
 
-	if (!hbi) {
-		fresh = true;
-		hbi = kzalloc(sizeof(*hbi), GFP_KERNEL);
-		if (!hbi)
-			return -ENOMEM;
-		ipc_imem->hbi = hbi;
-
-		hbi->cp = dma_alloc_coherent(dev, sizeof(*hbi->cp),
-					     &hbi->cp_phys, GFP_KERNEL);
-		if (!hbi->cp) {
-			ret = -ENOMEM;
-			goto err_hbi;
-		}
-		memset(hbi->cp, 0, sizeof(*hbi->cp));
-
-		hbi->cp->ctl.status = hbi->cp_phys +
-			offsetof(struct iosm_hbi_control_page, status);
-		hbi->cp->ctl.s_wptr = hbi->cp_phys +
-			offsetof(struct iosm_hbi_control_page, s_wptr);
-		hbi->cp->ctl.s_rptr = hbi->cp_phys +
-			offsetof(struct iosm_hbi_control_page, s_rptr);
-		hbi->cp->ctl.c_wptr = hbi->cp_phys +
-			offsetof(struct iosm_hbi_control_page, c_wptr);
-		hbi->cp->ctl.c_rptr = hbi->cp_phys +
-			offsetof(struct iosm_hbi_control_page, c_rptr);
-		hbi->cp->ctl.c_ring = hbi->cp_phys +
-			offsetof(struct iosm_hbi_control_page, c_ring);
-		hbi->cp->ctl.c_ring_size = IOSM_HBI_CMD_RING_SIZE;
-
-		ret = iosm_hbi_setup_pipe(ipc_imem, 0);
-		if (ret)
-			goto err_cp;
-		ret = iosm_hbi_setup_pipe(ipc_imem, 1);
-		if (ret)
-			goto err_pipe0;
-
-		/* Point the PSI at the HBI page instead of the IOSM context
-		 * info.  This must happen before the secure close: the PSI
-		 * latches the context-info address when it leaves secure mode.
-		 */
-		iowrite32(lower_32_bits(hbi->cp_phys),
-			  pcie->scratchpad + IOSM_HBI_BAR2_CONTROL);
-		iowrite32(upper_32_bits(hbi->cp_phys),
-			  pcie->scratchpad + IOSM_HBI_BAR2_CONTROLH);
-	}
-
-	if (!init_mode) {
-		dev_info(ipc_imem->dev,
-			 "HBI: page %pad installed without mode handshake\n",
-			 &hbi->cp_phys);
+	if (hbi)
 		return 0;
+
+	hbi = kzalloc(sizeof(*hbi), GFP_KERNEL);
+	if (!hbi)
+		return -ENOMEM;
+	ipc_imem->hbi = hbi;
+
+	hbi->cp = dma_alloc_coherent(dev, sizeof(*hbi->cp), &hbi->cp_phys,
+				     GFP_KERNEL);
+	if (!hbi->cp) {
+		ret = -ENOMEM;
+		goto err_hbi;
 	}
+	memset(hbi->cp, 0, sizeof(*hbi->cp));
+
+	hbi->cp->ctl.status = hbi->cp_phys +
+		offsetof(struct iosm_hbi_control_page, status);
+	hbi->cp->ctl.s_wptr = hbi->cp_phys +
+		offsetof(struct iosm_hbi_control_page, s_wptr);
+	hbi->cp->ctl.s_rptr = hbi->cp_phys +
+		offsetof(struct iosm_hbi_control_page, s_rptr);
+	hbi->cp->ctl.c_wptr = hbi->cp_phys +
+		offsetof(struct iosm_hbi_control_page, c_wptr);
+	hbi->cp->ctl.c_rptr = hbi->cp_phys +
+		offsetof(struct iosm_hbi_control_page, c_rptr);
+	hbi->cp->ctl.c_ring = hbi->cp_phys +
+		offsetof(struct iosm_hbi_control_page, c_ring);
+	hbi->cp->ctl.c_ring_size = IOSM_HBI_CMD_RING_SIZE;
+
+	ret = iosm_hbi_setup_pipe(ipc_imem, 0);
+	if (ret)
+		goto err_cp;
+	ret = iosm_hbi_setup_pipe(ipc_imem, 1);
+	if (ret)
+		goto err_pipe0;
+
+	return 0;
+
+err_pipe0:
+	iosm_hbi_free_pipe(ipc_imem, 0);
+err_cp:
+	dma_free_coherent(dev, sizeof(*hbi->cp), hbi->cp, hbi->cp_phys);
+	hbi->cp = NULL;
+err_hbi:
+	kfree(hbi);
+	ipc_imem->hbi = NULL;
+	return ret;
+}
+
+void iosm_hbi_install_page(struct iosm_imem *ipc_imem)
+{
+	struct iosm_pcie *pcie = ipc_imem->pcie;
+	struct iosm_hbi *hbi = ipc_imem->hbi;
+
+	if (!hbi || !hbi->cp)
+		return;
+
+	/* Switch the PSI from the IOSM context info to the HBI page.  This is
+	 * done only after the secure close has been consumed: writing this
+	 * register earlier makes the PSI stop servicing channel 7 and the
+	 * close itself is never read.
+	 */
+	iowrite32(lower_32_bits(hbi->cp_phys),
+		  pcie->scratchpad + IOSM_HBI_BAR2_CONTROL);
+	iowrite32(upper_32_bits(hbi->cp_phys),
+		  pcie->scratchpad + IOSM_HBI_BAR2_CONTROLH);
+	hbi->installed = true;
+	dev_info(ipc_imem->dev, "HBI: page %pad installed\n", &hbi->cp_phys);
+}
+
+int iosm_hbi_build_page(struct iosm_imem *ipc_imem, bool init_mode)
+{
+	struct iosm_pcie *pcie = ipc_imem->pcie;
+	struct iosm_hbi *hbi;
+	int ret;
+
+	ret = iosm_hbi_prepare_page(ipc_imem);
+	if (ret)
+		return ret;
+
+	hbi = ipc_imem->hbi;
+	if (!hbi->installed)
+		iosm_hbi_install_page(ipc_imem);
+
+	if (!init_mode)
+		return 0;
 
 	iowrite32(1, pcie->ipc_regs + IOSM_HBI_BAR0_MODE);
 	ret = iosm_hbi_wait_mode_nonzero(pcie, IOSM_HBI_TIMEOUT_MS);
@@ -347,7 +381,7 @@ int iosm_hbi_build_page(struct iosm_imem *ipc_imem, bool init_mode)
 		dev_err(ipc_imem->dev,
 			"HBI: mode 1 timeout (BAR2 mode %#x)\n",
 			ioread32(pcie->scratchpad + IOSM_HBI_BAR2_MODE));
-		goto err_pipe1;
+		return ret;
 	}
 
 	if (hbi_window_page) {
@@ -375,7 +409,7 @@ int iosm_hbi_build_page(struct iosm_imem *ipc_imem, bool init_mode)
 		dev_err(ipc_imem->dev,
 			"HBI: mode 2 timeout (BAR2 mode %#x)\n",
 			ioread32(pcie->scratchpad + IOSM_HBI_BAR2_MODE));
-		goto err_pipe1;
+		return ret;
 	}
 
 	dev_info(ipc_imem->dev,
@@ -385,21 +419,6 @@ int iosm_hbi_build_page(struct iosm_imem *ipc_imem, bool init_mode)
 		 hbi->cp->status.code);
 
 	return 0;
-
-err_pipe1:
-	if (!fresh)
-		return ret;
-	iosm_hbi_restore_context(ipc_imem);
-	iosm_hbi_free_pipe(ipc_imem, 1);
-err_pipe0:
-	iosm_hbi_free_pipe(ipc_imem, 0);
-err_cp:
-	dma_free_coherent(dev, sizeof(*hbi->cp), hbi->cp, hbi->cp_phys);
-	hbi->cp = NULL;
-err_hbi:
-	kfree(hbi);
-	ipc_imem->hbi = NULL;
-	return ret;
 }
 
 int iosm_hbi_start_rings(struct iosm_imem *ipc_imem)

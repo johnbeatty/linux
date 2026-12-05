@@ -1493,6 +1493,29 @@ static void ipc_imem_probe_dump(struct iosm_imem *imem, const char *tag)
 	}
 }
 
+static void ipc_imem_wait_close_consumed(struct iosm_imem *imem)
+{
+	struct ipc_protocol_ap_shm *shm;
+	struct ipc_mem_channel *ch;
+	u32 head;
+	int p, i;
+
+	if (!imem->ipc_protocol || !imem->ipc_devlink)
+		return;
+	shm = imem->ipc_protocol->p_ap_shm;
+	ch = imem->ipc_devlink->devlink_sio.channel;
+	if (!shm || !ch)
+		return;
+
+	p = ch->ul_pipe.pipe_nr;
+	head = le32_to_cpu(shm->head_array[p]);
+	for (i = 0; i < 100; i++) {
+		if (le32_to_cpu(shm->tail_array[p]) == head)
+			break;
+		usleep_range(500, 1000);
+	}
+}
+
 static void ipc_imem_probe_work(struct work_struct *work)
 {
 	static const char *const images_normal[] = {
@@ -1703,13 +1726,13 @@ static void ipc_imem_probe_work(struct work_struct *work)
 					disable_irq(imem->pcie->pci->irq);
 					irq_off = true;
 				}
-				hret = iosm_hbi_build_page(imem, false);
+				hret = iosm_hbi_prepare_page(imem);
 				if (!hret && imem->hbi)
 					imem->hbi->irq_disabled = irq_off;
 				else if (irq_off)
 					enable_irq(imem->pcie->pci->irq);
 				dev_info(imem->dev,
-					 "HBI: pre-close page install ret %d\n",
+					 "HBI: pre-close page prepare ret %d\n",
 					 hret);
 			}
 			ret = ipc_imem_sys_devlink_send_cmd(imem->ipc_devlink,
@@ -1717,8 +1740,16 @@ static void ipc_imem_probe_work(struct work_struct *work)
 							    sizeof(close),
 							    1000);
 			dev_info(imem->dev, "probe: ticket close %d\n", ret);
-			if (!ret)
-				msleep(300);
+			if (!ret) {
+				/* The PSI must consume the close before the
+				 * context-info address is switched to the HBI
+				 * page, or it stops servicing channel 7.
+				 */
+				ipc_imem_wait_close_consumed(imem);
+				if (iosm_probe_hbi && imem->hbi)
+					iosm_hbi_install_page(imem);
+				msleep(50);
+			}
 			ipc_imem_probe_dump(imem, "post-close");
 			if (!ret && iosm_probe_rti_boot) {
 				u8 mbuf[8];

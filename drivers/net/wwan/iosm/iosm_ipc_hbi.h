@@ -106,8 +106,11 @@ struct iosm_hbi {
 	bool active;
 	bool rings_started;
 	bool irq_disabled;
+	bool installed;
 };
 
+int iosm_hbi_prepare_page(struct iosm_imem *ipc_imem);
+void iosm_hbi_install_page(struct iosm_imem *ipc_imem);
 int iosm_hbi_build_page(struct iosm_imem *ipc_imem, bool init_mode);
 int iosm_hbi_start_rings(struct iosm_imem *ipc_imem);
 int iosm_hbi_early_test(struct iosm_imem *ipc_imem);
