@@ -1695,6 +1695,23 @@ static void ipc_imem_probe_work(struct work_struct *work)
 		{
 			u8 close[2] = { 0xC1, 0x0E };
 
+			if (iosm_probe_hbi && !imem->hbi) {
+				bool irq_off = false;
+				int hret;
+
+				if (imem->pcie->pci->irq > 0) {
+					disable_irq(imem->pcie->pci->irq);
+					irq_off = true;
+				}
+				hret = iosm_hbi_build_page(imem, false);
+				if (!hret && imem->hbi)
+					imem->hbi->irq_disabled = irq_off;
+				else if (irq_off)
+					enable_irq(imem->pcie->pci->irq);
+				dev_info(imem->dev,
+					 "HBI: pre-close page install ret %d\n",
+					 hret);
+			}
 			ret = ipc_imem_sys_devlink_send_cmd(imem->ipc_devlink,
 							    close,
 							    sizeof(close),
