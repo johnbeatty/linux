@@ -1480,6 +1480,11 @@ module_param_named(probe_close_coherent, probe_close_coherent, bool, 0644);
 MODULE_PARM_DESC(probe_close_coherent,
 		 "Send the close from a coherent DMA buffer with TD length 2 (bring-up)");
 
+static bool probe_close_td8;
+module_param_named(probe_close_td8, probe_close_td8, bool, 0644);
+MODULE_PARM_DESC(probe_close_td8,
+		 "Send the close as an 8-byte TD (C1 0E + 6 zero bytes) (bring-up)");
+
 static bool probe_ipc_init;
 module_param_named(probe_ipc_init, probe_ipc_init, bool, 0644);
 MODULE_PARM_DESC(probe_ipc_init,
@@ -1993,7 +1998,11 @@ static void ipc_imem_probe_work(struct work_struct *work)
 				msleep(probe_close_delay_ms);
 			}
 
-			if (probe_close_coherent)
+			if (probe_close_td8)
+				ret = ipc_imem_sys_devlink_send_cmd_td8(
+					imem->ipc_devlink, close, sizeof(close),
+					1000);
+			else if (probe_close_coherent)
 				ret = ipc_imem_sys_devlink_send_cmd_coherent(
 					imem->ipc_devlink, close, sizeof(close),
 					1000);
@@ -2006,6 +2015,7 @@ static void ipc_imem_probe_work(struct work_struct *work)
 					imem->ipc_devlink, close, sizeof(close),
 					1000);
 			dev_info(imem->dev, "probe: ticket close %d%s\n", ret,
+				 probe_close_td8 ? " (td 8/scs 8)" :
 				 probe_close_coherent ? " (coherent/scs 2)" :
 				 probe_close_pad ? " (pad 8/scs 2)" : "");
 			if (ipc_imem_wait_close_consumed(imem)) {

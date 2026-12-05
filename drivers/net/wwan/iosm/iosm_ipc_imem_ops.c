@@ -690,7 +690,8 @@ static int ipc_imem_probe_drain_ul(struct iosm_imem *ipc_imem,
 
 static int ipc_imem_sys_devlink_send_cmd_common(struct iosm_devlink *ipc_devlink,
 						 unsigned char *buf, int count,
-						 int pad, bool coherent,
+						 int pad, bool zero_extend,
+						 bool coherent,
 						 unsigned int timeout_ms)
 {
 	struct iosm_imem *ipc_imem = ipc_devlink->pcie->imem;
@@ -720,29 +721,37 @@ static int ipc_imem_sys_devlink_send_cmd_common(struct iosm_devlink *ipc_devlink
 	}
 
 	if (coherent) {
+		int alloc_len = count + (zero_extend ? pad : 0);
+
 		/* Phase 5: the TD payload lives in uncached coherent memory.
-		 * The descriptor still publishes the real 2-byte length.
+		 * The descriptor publishes the real TD length (2, or 8 with
+		 * zero_extend for the Phase 5b short-TD test).
 		 */
-		coherent_buf = dma_alloc_coherent(dev, count, &mapping,
+		coherent_buf = dma_alloc_coherent(dev, alloc_len, &mapping,
 						  GFP_KERNEL);
 		if (!coherent_buf) {
 			ret = -ENOMEM;
 			goto out_unlock;
 		}
 		memcpy(coherent_buf, buf, count);
+		if (zero_extend)
+			memset(coherent_buf + count, 0, pad);
 		wmb();
 
 		skb = ipc_pcie_alloc_local_skb(ipc_devlink->pcie, GFP_KERNEL,
-					       count);
+					       alloc_len);
 		if (!skb) {
-			dma_free_coherent(dev, count, coherent_buf, mapping);
+			dma_free_coherent(dev, alloc_len, coherent_buf,
+					  mapping);
 			ret = -ENOMEM;
 			goto out_unlock;
 		}
 		skb_put_data(skb, buf, count);
+		if (zero_extend)
+			skb_put_zero(skb, pad);
 		IPC_CB(skb)->mapping = mapping;
 		IPC_CB(skb)->direction = DMA_TO_DEVICE;
-		IPC_CB(skb)->len = count;
+		IPC_CB(skb)->len = alloc_len;
 		IPC_CB(skb)->coherent = true;
 	} else {
 		skb = ipc_pcie_alloc_skb(ipc_devlink->pcie, count + pad,
@@ -753,6 +762,8 @@ static int ipc_imem_sys_devlink_send_cmd_common(struct iosm_devlink *ipc_devlink
 			goto out_unlock;
 		}
 		skb_put_data(skb, buf, count);
+		if (zero_extend)
+			skb_put_zero(skb, pad);
 		ipc_pcie_sync_single_for_device(ipc_devlink->pcie, skb);
 	}
 	IPC_CB(skb)->op_type = UL_USR_OP_BLOCKED;
@@ -769,7 +780,8 @@ static int ipc_imem_sys_devlink_send_cmd_common(struct iosm_devlink *ipc_devlink
 		skb_dequeue_tail(&channel->ul_list);
 		ipc_pcie_kfree_skb(ipc_devlink->pcie, skb);
 		if (coherent_buf)
-			dma_free_coherent(dev, count, coherent_buf, mapping);
+			dma_free_coherent(dev, count + (zero_extend ? pad : 0),
+					  coherent_buf, mapping);
 		goto out_unlock;
 	}
 
@@ -792,7 +804,8 @@ static int ipc_imem_sys_devlink_send_cmd_common(struct iosm_devlink *ipc_devlink
 	}
 
 	if (coherent_buf)
-		dma_free_coherent(dev, count, coherent_buf, mapping);
+		dma_free_coherent(dev, count + (zero_extend ? pad : 0),
+				  coherent_buf, mapping);
 	ret = 0;
 out_unlock:
 	mutex_unlock(&channel->probe_lock);
@@ -804,7 +817,7 @@ int ipc_imem_sys_devlink_send_cmd(struct iosm_devlink *ipc_devlink,
 				  unsigned int timeout_ms)
 {
 	return ipc_imem_sys_devlink_send_cmd_common(ipc_devlink, buf, count, 0,
-						    false, timeout_ms);
+						    false, false, timeout_ms);
 }
 EXPORT_SYMBOL_GPL(ipc_imem_sys_devlink_send_cmd);
 
@@ -817,9 +830,25 @@ int ipc_imem_sys_devlink_send_cmd_pad(struct iosm_devlink *ipc_devlink,
 				      int pad, unsigned int timeout_ms)
 {
 	return ipc_imem_sys_devlink_send_cmd_common(ipc_devlink, buf, count,
-						    pad, false, timeout_ms);
+						    pad, false, false,
+						    timeout_ms);
 }
 EXPORT_SYMBOL_GPL(ipc_imem_sys_devlink_send_cmd_pad);
+
+/* Phase 5b: publish an 8-byte TD whose first `count` bytes are the real
+ * payload and the rest are zero.  This tests the PSI LL RX path for a
+ * short frame: the PSI's armed request length stays 2, so a correct path
+ * must complete with length 2 and pass the 0x0EC1 check.
+ */
+int ipc_imem_sys_devlink_send_cmd_td8(struct iosm_devlink *ipc_devlink,
+				      unsigned char *buf, int count,
+				      unsigned int timeout_ms)
+{
+	return ipc_imem_sys_devlink_send_cmd_common(ipc_devlink, buf, count,
+						    6, true, false,
+						    timeout_ms);
+}
+EXPORT_SYMBOL_GPL(ipc_imem_sys_devlink_send_cmd_td8);
 
 /* Phase 5: same 2-byte payload and TD length, but the TD points at an
  * uncached coherent buffer instead of a streaming-mapped skb.  This tests
@@ -830,7 +859,7 @@ int ipc_imem_sys_devlink_send_cmd_coherent(struct iosm_devlink *ipc_devlink,
 					   unsigned int timeout_ms)
 {
 	return ipc_imem_sys_devlink_send_cmd_common(ipc_devlink, buf, count, 0,
-						    true, timeout_ms);
+						    false, true, timeout_ms);
 }
 EXPORT_SYMBOL_GPL(ipc_imem_sys_devlink_send_cmd_coherent);
 
