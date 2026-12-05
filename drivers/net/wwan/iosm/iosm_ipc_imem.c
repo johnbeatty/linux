@@ -1782,9 +1782,11 @@ static void ipc_imem_probe_work(struct work_struct *work)
 			}
 		}
 
-		/* Bare u16 0x0EC1: make the PSI leave Secure mode. */
+		/* u16 0x0EC1: make the PSI leave Secure mode.  Pad the TD to
+		 * the size of an enhanced command; the PSI reads two bytes.
+		 */
 		{
-			u8 close[2] = { 0xC1, 0x0E };
+			u8 close[8] = { 0xC1, 0x0E, 0, 0, 0, 0, 0, 0 };
 
 			if (iosm_probe_hbi && !imem->hbi) {
 				int hret = iosm_hbi_prepare_page(imem);
