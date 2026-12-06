@@ -689,6 +689,8 @@ static int ipc_imem_probe_drain_ul(struct iosm_imem *ipc_imem,
 	return -ETIMEDOUT;
 }
 
+static bool sticky_close;
+
 static int ipc_imem_sys_devlink_send_cmd_common(struct iosm_devlink *ipc_devlink,
 						 unsigned char *buf, int count,
 						 int pad, bool zero_extend,
@@ -820,9 +822,13 @@ static int ipc_imem_sys_devlink_send_cmd_common(struct iosm_devlink *ipc_devlink
 		goto out_unlock;
 	}
 
-	if (coherent_buf)
+	if (coherent_buf && !sticky_close)
 		dma_free_coherent(dev, count + (zero_extend ? pad : 0),
 				  coherent_buf, mapping);
+	else if (coherent_buf)
+		dev_info(dev,
+			 "probe: keeping sticky coherent close buffer %p mapped\n",
+			 coherent_buf);
 	ret = 0;
 out_unlock:
 	mutex_unlock(&channel->probe_lock);
@@ -895,6 +901,25 @@ int ipc_imem_sys_devlink_send_cmd_coherent(struct iosm_devlink *ipc_devlink,
 						    timeout_ms);
 }
 EXPORT_SYMBOL_GPL(ipc_imem_sys_devlink_send_cmd_coherent);
+
+/* Lifetime diagnostic: coherent buffer and TD length 2, but the buffer is
+ * never freed.  If the CP's copy engine reads the payload after the UL
+ * completion, the sticky mapping keeps the two bytes valid.
+ */
+int ipc_imem_sys_devlink_send_cmd_sticky(struct iosm_devlink *ipc_devlink,
+					 unsigned char *buf, int count,
+					 unsigned int timeout_ms)
+{
+	int ret;
+
+	sticky_close = true;
+	ret = ipc_imem_sys_devlink_send_cmd_common(ipc_devlink, buf, count, 0,
+						   false, false, true,
+						   timeout_ms);
+	sticky_close = false;
+	return ret;
+}
+EXPORT_SYMBOL_GPL(ipc_imem_sys_devlink_send_cmd_sticky);
 
 int ipc_imem_sys_devlink_read(struct iosm_devlink *devlink, u8 *data,
 			      u32 bytes_to_read, u32 *bytes_read)

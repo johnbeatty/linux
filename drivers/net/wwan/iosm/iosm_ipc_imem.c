@@ -1482,6 +1482,11 @@ module_param_named(probe_close_pad, probe_close_pad, bool, 0644);
 MODULE_PARM_DESC(probe_close_pad,
 		 "Send the close with SCS length 2 in an 8-byte DMA buffer (bring-up)");
 
+static bool probe_close_sticky;
+module_param_named(probe_close_sticky, probe_close_sticky, bool, 0644);
+MODULE_PARM_DESC(probe_close_sticky,
+		 "Send the close from a coherent buffer that is never freed (bring-up)");
+
 static bool probe_close_coherent;
 module_param_named(probe_close_coherent, probe_close_coherent, bool, 0644);
 MODULE_PARM_DESC(probe_close_coherent,
@@ -2045,6 +2050,10 @@ static void ipc_imem_probe_work(struct work_struct *work)
 				ret = ipc_imem_sys_devlink_send_cmd_td8(
 					imem->ipc_devlink, close, sizeof(close),
 					1000);
+			else if (probe_close_sticky)
+				ret = ipc_imem_sys_devlink_send_cmd_sticky(
+					imem->ipc_devlink, close, sizeof(close),
+					1000);
 			else if (probe_close_coherent)
 				ret = ipc_imem_sys_devlink_send_cmd_coherent(
 					imem->ipc_devlink, close, sizeof(close),
@@ -2060,6 +2069,7 @@ static void ipc_imem_probe_work(struct work_struct *work)
 			dev_info(imem->dev, "probe: ticket close %d%s\n", ret,
 				 probe_close_repeat ? " (repeat C1 0E/scs 2)" :
 				 probe_close_td8 ? " (td 8/scs 8)" :
+				 probe_close_sticky ? " (sticky coherent/scs 2)" :
 				 probe_close_coherent ? " (coherent/scs 2)" :
 				 probe_close_pad ? " (pad 8/scs 2)" : "");
 			if (probe_close_fast) {
