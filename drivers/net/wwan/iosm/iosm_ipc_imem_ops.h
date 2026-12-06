@@ -153,6 +153,9 @@ int ipc_imem_sys_devlink_send_cmd_coherent(struct iosm_devlink *ipc_devlink,
 int ipc_imem_sys_devlink_send_cmd_td8(struct iosm_devlink *ipc_devlink,
 				      unsigned char *buf, int count,
 				      unsigned int timeout_ms);
+int ipc_imem_sys_devlink_send_cmd_repeat(struct iosm_devlink *ipc_devlink,
+					 unsigned char *buf, int count,
+					 unsigned int timeout_ms);
 
 int ipc_imem_sys_devlink_write(struct iosm_devlink *ipc_devlink,
 			       unsigned char *buf, int count);

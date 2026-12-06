@@ -692,7 +692,7 @@ static int ipc_imem_probe_drain_ul(struct iosm_imem *ipc_imem,
 static int ipc_imem_sys_devlink_send_cmd_common(struct iosm_devlink *ipc_devlink,
 						 unsigned char *buf, int count,
 						 int pad, bool zero_extend,
-						 bool coherent,
+						 bool repeat, bool coherent,
 						 unsigned int timeout_ms)
 {
 	struct iosm_imem *ipc_imem = ipc_devlink->pcie->imem;
@@ -701,7 +701,7 @@ static int ipc_imem_sys_devlink_send_cmd_common(struct iosm_devlink *ipc_devlink
 	void *coherent_buf = NULL;
 	struct sk_buff *skb;
 	dma_addr_t mapping;
-	int ret;
+	int ret, i;
 
 	if (ipc_imem->phase == IPC_P_ROM)
 		return -EAGAIN;
@@ -722,7 +722,7 @@ static int ipc_imem_sys_devlink_send_cmd_common(struct iosm_devlink *ipc_devlink
 	}
 
 	if (coherent) {
-		int alloc_len = count + (zero_extend ? pad : 0);
+		int alloc_len = count + ((zero_extend || repeat) ? pad : 0);
 
 		/* Phase 5: the TD payload lives in uncached coherent memory.
 		 * The descriptor publishes the real TD length (2, or 8 with
@@ -737,6 +737,10 @@ static int ipc_imem_sys_devlink_send_cmd_common(struct iosm_devlink *ipc_devlink
 		memcpy(coherent_buf, buf, count);
 		if (zero_extend)
 			memset(coherent_buf + count, 0, pad);
+		else if (repeat)
+			for (i = 0; i < pad; i++)
+				((u8 *)coherent_buf)[count + i] =
+					buf[i % count];
 		wmb();
 
 		skb = ipc_pcie_alloc_local_skb(ipc_devlink->pcie, GFP_KERNEL,
@@ -763,8 +767,18 @@ static int ipc_imem_sys_devlink_send_cmd_common(struct iosm_devlink *ipc_devlink
 			goto out_unlock;
 		}
 		skb_put_data(skb, buf, count);
-		if (zero_extend)
+		if (zero_extend) {
 			skb_put_zero(skb, pad);
+		} else if (repeat) {
+			/* Keep skb->len (and the TD SCS length) at count, but
+			 * fill the mapped tail with the payload pattern so a
+			 * source-address round/shift still reads C1 0E.
+			 */
+			u8 *tail = skb_tail_pointer(skb);
+
+			for (i = 0; i < pad; i++)
+				tail[i] = buf[i % count];
+		}
 		ipc_pcie_sync_single_for_device(ipc_devlink->pcie, skb);
 	}
 	IPC_CB(skb)->op_type = UL_USR_OP_BLOCKED;
@@ -820,7 +834,8 @@ int ipc_imem_sys_devlink_send_cmd(struct iosm_devlink *ipc_devlink,
 				  unsigned int timeout_ms)
 {
 	return ipc_imem_sys_devlink_send_cmd_common(ipc_devlink, buf, count, 0,
-						    false, false, timeout_ms);
+						    false, false, false,
+						    timeout_ms);
 }
 EXPORT_SYMBOL_GPL(ipc_imem_sys_devlink_send_cmd);
 
@@ -833,7 +848,7 @@ int ipc_imem_sys_devlink_send_cmd_pad(struct iosm_devlink *ipc_devlink,
 				      int pad, unsigned int timeout_ms)
 {
 	return ipc_imem_sys_devlink_send_cmd_common(ipc_devlink, buf, count,
-						    pad, false, false,
+						    pad, false, false, false,
 						    timeout_ms);
 }
 EXPORT_SYMBOL_GPL(ipc_imem_sys_devlink_send_cmd_pad);
@@ -848,10 +863,24 @@ int ipc_imem_sys_devlink_send_cmd_td8(struct iosm_devlink *ipc_devlink,
 				      unsigned int timeout_ms)
 {
 	return ipc_imem_sys_devlink_send_cmd_common(ipc_devlink, buf, count,
-						    6, true, false,
+						    6, true, false, false,
 						    timeout_ms);
 }
 EXPORT_SYMBOL_GPL(ipc_imem_sys_devlink_send_cmd_td8);
+
+/* Phase 5d diagnostic: keep the TD SCS length at 2 but back it with a
+ * 4-byte-aligned buffer whose tail repeats C1 0E.  If the CP copy engine
+ * rounds/shifts the source, the 2-byte request still reads C1 0E.
+ */
+int ipc_imem_sys_devlink_send_cmd_repeat(struct iosm_devlink *ipc_devlink,
+					 unsigned char *buf, int count,
+					 unsigned int timeout_ms)
+{
+	return ipc_imem_sys_devlink_send_cmd_common(ipc_devlink, buf, count,
+						    6, false, true, false,
+						    timeout_ms);
+}
+EXPORT_SYMBOL_GPL(ipc_imem_sys_devlink_send_cmd_repeat);
 
 /* Phase 5: same 2-byte payload and TD length, but the TD points at an
  * uncached coherent buffer instead of a streaming-mapped skb.  This tests
@@ -862,7 +891,8 @@ int ipc_imem_sys_devlink_send_cmd_coherent(struct iosm_devlink *ipc_devlink,
 					   unsigned int timeout_ms)
 {
 	return ipc_imem_sys_devlink_send_cmd_common(ipc_devlink, buf, count, 0,
-						    false, true, timeout_ms);
+						    false, false, true,
+						    timeout_ms);
 }
 EXPORT_SYMBOL_GPL(ipc_imem_sys_devlink_send_cmd_coherent);
 
