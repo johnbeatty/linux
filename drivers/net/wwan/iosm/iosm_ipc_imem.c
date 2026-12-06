@@ -1497,6 +1497,16 @@ module_param_named(probe_close_repeat, probe_close_repeat, bool, 0644);
 MODULE_PARM_DESC(probe_close_repeat,
 		 "Send a 2-byte close backed by a repeated C1 0E buffer (bring-up)");
 
+static bool probe_close_fast;
+module_param_named(probe_close_fast, probe_close_fast, bool, 0644);
+MODULE_PARM_DESC(probe_close_fast,
+		 "Send the 0x02 EBL start immediately after the close (bring-up)");
+
+bool iosm_probe_ktl_stop_ack;
+module_param_named(probe_ktl_stop_ack, iosm_probe_ktl_stop_ack, bool, 0644);
+MODULE_PARM_DESC(iosm_probe_ktl_stop_ack,
+		 "Stop after the PSI 0xAA00 start ACK, before the EBL image");
+
 static bool probe_ipc_init;
 module_param_named(probe_ipc_init, probe_ipc_init, bool, 0644);
 MODULE_PARM_DESC(probe_ipc_init,
@@ -1770,6 +1780,7 @@ static void ipc_imem_probe_work(struct work_struct *work)
 					      probe_work.work);
 	struct iosm_rpsi_cmd cmd;
 	const struct firmware *psi;
+	const struct firmware *fast_ebl = NULL;
 	u8 rsp[128] = {0};
 	u32 n = 0;
 	int ret, i;
@@ -1860,6 +1871,22 @@ static void ipc_imem_probe_work(struct work_struct *work)
 		}
 		dev_info(imem->dev, "probe: 0xEE read %d len %u: %*phN\n",
 			 ret, n, (int)min_t(u32, n, (u32)sizeof(rsp)), rsp);
+	}
+
+	if (probe_close_fast) {
+		int fret = request_firmware(&fast_ebl, "intel/xmm7360/ebl.img",
+					    imem->dev);
+
+		if (fret) {
+			dev_err(imem->dev,
+				"probe: fast close cannot preload ebl.img: %d\n",
+				fret);
+			fast_ebl = NULL;
+		} else {
+			dev_info(imem->dev,
+				 "probe: fast close preloaded EBL (%zu bytes)\n",
+				 fast_ebl->size);
+		}
 	}
 
 	if (probe_ticket) {
@@ -2035,6 +2062,23 @@ static void ipc_imem_probe_work(struct work_struct *work)
 				 probe_close_td8 ? " (td 8/scs 8)" :
 				 probe_close_coherent ? " (coherent/scs 2)" :
 				 probe_close_pad ? " (pad 8/scs 2)" : "");
+			if (probe_close_fast) {
+				if (!ret && fast_ebl) {
+					ret = ipc_flash_boot_ebl_ktl_read(
+						imem->ipc_devlink, fast_ebl);
+					dev_info(imem->dev,
+						 "probe: fast EBL ret %d stage %#x\n",
+						 ret,
+						 ipc_mmio_get_exec_stage(imem->mmio));
+				} else if (!fast_ebl) {
+					dev_err(imem->dev,
+						"probe: fast close without ebl.img\n");
+					ret = -ENOENT;
+				}
+				release_firmware(fast_ebl);
+				kfree(treq);
+				return;
+			}
 			if (ipc_imem_wait_close_consumed(imem)) {
 				/* The PSI has consumed the close.  Now switch
 				 * the context-info address to the HBI page and

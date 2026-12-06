@@ -675,6 +675,7 @@ ipc_flash_ebl_err:
 }
 
 extern bool iosm_probe_ebl_reopen;
+extern bool iosm_probe_ktl_stop_ack;
 extern bool iosm_probe_ebl_swap;
 
 /* Rewind an RTI boot ring after the PSI leaves secure mode.
@@ -932,6 +933,12 @@ int ipc_flash_boot_ebl_ktl_read(struct iosm_devlink *ipc_devlink,
 	if (ret) {
 		dev_err(ipc_devlink->dev, "EBL/KTL: no PSI 0xAA00 start\n");
 		return -EIO;
+	}
+
+	if (iosm_probe_ktl_stop_ack) {
+		dev_info(ipc_devlink->dev,
+			 "EBL/KTL: stopping after 0xAA00, before length/image\n");
+		return 0;
 	}
 
 	len_le = cpu_to_le32(ebl_size);
